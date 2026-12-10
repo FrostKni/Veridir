@@ -166,6 +166,16 @@ def test_empty_choices_and_refusal_are_unavailable(case, loopback_only: None) ->
             "choices": [
                 {
                     "index": 0,
+                    "message": {"role": "assistant", "content": None, "refusal": None},
+                    "finish_reason": "stop",
+                }
+            ]
+        },
+        response([])
+        | {
+            "choices": [
+                {
+                    "index": 0,
                     "message": {"role": "assistant", "content": None, "refusal": "no"},
                     "finish_reason": "stop",
                 }

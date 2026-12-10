@@ -15,6 +15,7 @@ from veridir.manifest import bind_manifest, load_manifest
 from veridir.models import Claim, ClaimEvaluation
 from veridir.mulder import load_case, stable_file_fingerprint
 from veridir.output import atomic_report, safe_output_target
+from veridir.providers.base import ClaimBatch
 from veridir.providers.manual import ManualProvider
 from veridir.providers.openai_compatible import OpenAICompatibleProvider
 
@@ -122,6 +123,7 @@ def verify_case(
         provider_origin = (
             f"{urlsplit(base_url).scheme}://{urlsplit(base_url).netloc}" if base_url else None
         )
+        schema_digest = digest(ClaimBatch.model_json_schema())
         provider_config = canonical_bytes(
             {
                 "kind": result.kind,
@@ -191,9 +193,7 @@ def verify_case(
                 "kind": provider,
                 "request_digest": result.request_digest,
                 "raw_response_digest": result.raw_response_digest,
-                "schema_digest": digest(
-                    {"schema_version": SCHEMA_VERSION, "provider_kind": provider}
-                ),
+                "schema_digest": schema_digest,
                 "origin": provider_origin,
                 "requested_model": result.requested_model,
                 "returned_model": result.returned_model,

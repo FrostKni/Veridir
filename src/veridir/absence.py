@@ -101,6 +101,13 @@ def evaluate_absence(
                 if call.succeeded and call.tool_name == "search" and source_query(call, source)
             ]
             scoped_query = _covering_interval(calls, start, end)
+            if any(
+                call.params.get("query") != query.value
+                and call.params.get("queries") != [query.value]
+                for call in calls
+            ):
+                failed.add(source_id)
+                reasons.add("literal_query_mismatch")
             if any(call.params.get("max_results", 50) < window_count for call in calls):
                 failed.add(source_id)
                 reasons.add("query_result_truncated")

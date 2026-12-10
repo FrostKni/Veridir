@@ -178,7 +178,18 @@ class OpenAICompatibleProvider:
             raise VeridirError("provider_unavailable", "Provider response was truncated")
         if parsed.choices[0].message.refusal:
             raise VeridirError("provider_unavailable", "Provider refused structured extraction")
-        assert batch is not None
+        if (
+            batch is None
+            or parsed.choices[0].message.content is None
+            or not parsed.choices[0].message.content
+        ):
+            self.last_attempts = [
+                {"finding_id": identifier, "status": "extraction_failed"}
+                for identifier in self.candidate_ids
+            ]
+            raise VeridirError(
+                "provider_unavailable", "Provider returned no structured claim content"
+            )
         try:
             known_scopes = {
                 source.host_scope for source in case.sources.values() if source.host_scope

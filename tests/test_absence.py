@@ -103,6 +103,8 @@ def test_missing_manifest_is_unknown(tmp_path: Path) -> None:
 
 def test_query_match_contradicts_absence(tmp_path: Path) -> None:
     bundle, manifest, _, _ = covered_case(tmp_path)
+    call = next(iter(bundle.audits.values()))
+    call.params["queries"] = ["spinlock.exe"]
     result = evaluate_absence(
         absence(
             absence_query={
@@ -216,6 +218,24 @@ def test_unrelated_tools_and_unambiguous_ingestions_are_required(tmp_path: Path)
         bundles.append(bundle)
     for bundle in bundles:
         bundle.close()
+
+
+def test_unrelated_search_does_not_prove_target_absence(tmp_path: Path) -> None:
+    bundle, manifest, _, _ = covered_case(tmp_path)
+    call = next(iter(bundle.audits.values()))
+    call.params["query"] = "other-file.exe"
+    result = evaluate_absence(absence(), bundle, manifest)
+    assert result.verdict == "unknown"
+    assert "literal_query_mismatch" in result.reasons
+
+
+def test_window_outside_scoped_timestamp_needs_unknown(tmp_path: Path) -> None:
+    bundle, manifest, _, db = covered_case(tmp_path)
+    call = next(iter(bundle.audits.values()))
+    call.params["t_start"] = "2026-01-01T00:00:01Z"
+    result = evaluate_absence(absence(), bundle, manifest)
+    assert result.verdict == "unknown"
+    assert "query_interval_gap" in result.reasons
 
 
 def test_missing_coverage_wins_over_matching_literal(tmp_path: Path) -> None:
