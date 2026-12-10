@@ -178,6 +178,7 @@ class CaseBundle:
     audit_sha256: str
     logical_case_digest: str
     connection: sqlite3.Connection = field(repr=False)
+    owns_connection: bool = True
     window_page_sizes: list[int] = field(default_factory=list)
     scalar_page_sizes: dict[str, list[int]] = field(default_factory=dict)
     load_warnings: list[str] = field(default_factory=list)
@@ -189,7 +190,9 @@ class CaseBundle:
     audit_path: Path | None = None
     audit_stamp: tuple[int, int, int, int, int] = (0, 0, 0, 0, 0)
     sidecar_stamps: dict[str, tuple[int, int, int, int, int] | None] = field(default_factory=dict)
-    _frozen_windows: dict[int, dict[int, WindowRecord]] | None = field(default=None, repr=False)
+    _frozen_windows: dict[int, dict[int, WindowRecord | None]] | None = field(
+        default=None, repr=False
+    )
     consumed_windows: dict[int, str] = field(default_factory=dict)
 
     def windows(self, source_ids: list[int]) -> Any:
@@ -204,8 +207,10 @@ class CaseBundle:
         return self.windows(list(self.sources))
 
     def window(self, window_id: int, source_id: int) -> WindowRecord | None:
-        if self._frozen_windows is not None:
-            row = self._frozen_windows.get(source_id, {}).get(window_id)
+        if self._frozen_windows is not None and window_id in self._frozen_windows.get(
+            source_id, {}
+        ):
+            row = self._frozen_windows[source_id][window_id]
         else:
             from veridir.mulder import _execute, assert_input_unchanged
 
@@ -258,6 +263,8 @@ class CaseBundle:
         )
 
     def close(self) -> None:
+        if not self.owns_connection:
+            return
         from veridir.mulder import close_snapshot_connection
 
         close_snapshot_connection(self.connection)

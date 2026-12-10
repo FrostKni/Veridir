@@ -664,8 +664,22 @@ def iter_windows(bundle: CaseBundle, source_ids: list[int]) -> Iterator[WindowRe
         raise VeridirError("INPUT_SCHEMA_ERROR", "Unknown source ID")
     for source_id in sorted(source_ids):
         source = bundle.sources[source_id]
+        # Memory-only delta overlays must not become incomplete source-wide evidence.
         if bundle._frozen_windows is not None:
-            yield from bundle._frozen_windows.get(source_id, {}).values()
+            changed = bundle._frozen_windows.get(source_id, {})
+            seen_ids: set[int] = set()
+            original_windows = bundle.__class__(**{**bundle.__dict__, "_frozen_windows": None})
+            for original in iter_windows(original_windows, [source_id]):
+                if original.window_id in seen_ids:
+                    continue
+                replacement = changed.get(original.window_id, original)
+                if replacement is not None:
+                    seen_ids.add(replacement.window_id)
+                    yield replacement
+            for window in sorted(changed.values(), key=lambda item: item.window_id if item else -1):
+                if window is not None and window.window_id not in seen_ids:
+                    seen_ids.add(window.window_id)
+                    yield window
             continue
         assert_input_unchanged(bundle)
         last, count = 0, 0

@@ -101,6 +101,95 @@ def test_rename_padding_and_deletion_transitions(tmp_path: Path) -> None:
     bundle.close()
 
 
+def test_sparse_overlay_preserves_unrelated_rows_and_singleton_deletion(
+    tmp_path: Path,
+) -> None:
+    bundle, _, _ = tiny_bundle(tmp_path / "case")
+    claims = ManualProvider.from_path(tmp_path / "case" / "tiny.claims.json", bundle).claims
+    ref = claims[0].evidence_refs[0]
+    variant = substitute_evidence(
+        bundle,
+        Mutation.citation_preserving_substitution(
+            ref, "spinlock.exe spawned at 2026-01-10T09:01:03Z"
+        ),
+    )
+    assert [item.window_id for item in variant.windows([1])] == [1, 2, 3]
+    assert variant.window(3, 1) is not None
+    removed = substitute_evidence(bundle, Mutation.decisive_evidence_deletion(ref))
+    assert removed.window(ref.window_id, ref.source_id) is None
+    assert [item.window_id for item in removed.windows([1])] == [2, 3]
+    variant.close()
+    removed.close()
+    bundle.close()
+
+
+def test_padding_preserves_exact_source_count_and_derived_hash(
+    tmp_path: Path,
+) -> None:
+    bundle, _, _ = tiny_bundle(tmp_path / "case")
+    variant = substitute_evidence(bundle, Mutation.irrelevant_padding("unrelated product update"))
+    windows = list(variant.windows([1]))
+    assert len(windows) == 4
+    assert windows[-1].raw_text == "unrelated product update"
+    import hashlib
+
+    expected = hashlib.blake2b("".join(row.raw_text for row in windows).encode()).hexdigest()
+    bundle.sources[1].windows_hash = expected
+    variant.sources[1].windows_hash = expected
+    assert variant.windows_integrity(1) == "complete"
+    assert variant.sources[1].integrity == "unverified"
+    original = bundle.window(1, 1)
+    assert original and original.raw_text.startswith("spinlock.exe")
+    variant.close()
+    bundle.close()
+
+
+def test_repeated_padding_gets_distinct_synthetic_ids(tmp_path: Path) -> None:
+    bundle, _, _ = tiny_bundle(tmp_path / "case")
+    first = substitute_evidence(bundle, Mutation.irrelevant_padding("unrelated product update"))
+    second = substitute_evidence(first, Mutation.irrelevant_padding("later disclaimer"))
+    assert [row.window_id for row in second.windows([1])] == [1, 2, 3, 4, 5]
+    assert second.window(4, 1).raw_text == "unrelated product update"
+    assert second.window(5, 1).raw_text == "later disclaimer"
+    assert bundle.window(4, 1) is None
+    second.close()
+    first.close()
+    bundle.close()
+
+
+def test_padding_empty_source_does_not_imply_complete_coverage(tmp_path: Path) -> None:
+    import pytest
+
+    from veridir.errors import VeridirError
+
+    bundle, _, _ = tiny_bundle(tmp_path / "case")
+    bundle._frozen_windows = {1: {window_id: None for window_id in [1, 2, 3]}}
+    with pytest.raises(VeridirError, match="PADDING_SOURCE_EMPTY"):
+        substitute_evidence(bundle, Mutation.irrelevant_padding("disclaimer"))
+    bundle.close()
+
+
+def test_surrounding_text_mutation_does_not_change_decisive_quote_verdict(
+    tmp_path: Path,
+) -> None:
+    bundle, _, _ = tiny_bundle(tmp_path / "case")
+    claims = ManualProvider.from_path(tmp_path / "case" / "tiny.claims.json", bundle).claims
+    claim = next(
+        item for item in claims if item.predicate == "observed" and not item.counterexample
+    )
+    ref = claim.evidence_refs[0]
+    raw = bundle.window(ref.window_id, ref.source_id).raw_text
+    replacement = raw[: ref.end] + " updated surrounding text"
+    variant = substitute_evidence(
+        bundle, Mutation.citation_preserving_substitution(ref, replacement)
+    )
+    assert variant.window(3, 1) is not None
+    assert verify_literal(claim, variant).verdict == "grounded"
+    assert [item.window_id for item in variant.windows([1])] == [1, 2, 3]
+    variant.close()
+    bundle.close()
+
+
 def test_style_excluded_from_semantic_comparison(tmp_path: Path) -> None:
     bundle, manifest, _ = tiny_bundle(tmp_path / "case")
     claims = ManualProvider.from_path(tmp_path / "case" / "tiny.claims.json", bundle).claims

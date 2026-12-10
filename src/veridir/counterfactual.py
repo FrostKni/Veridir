@@ -1,8 +1,8 @@
 from __future__ import annotations
 
-import sqlite3
 from dataclasses import dataclass
 
+from veridir.errors import VeridirError
 from veridir.models import CaseBundle, Claim, EvidenceRef, WindowRecord
 
 
@@ -35,7 +35,7 @@ class Mutation:
 
 
 def substitute_evidence(bundle: CaseBundle, mutation: Mutation) -> CaseBundle:
-    windows: dict[int, dict[int, WindowRecord]] = {}
+    windows: dict[int, dict[int, WindowRecord | None]] = {}
     for window in bundle.all_windows():
         windows.setdefault(window.source_id, {})[window.window_id] = window
     original = None
@@ -48,12 +48,24 @@ def substitute_evidence(bundle: CaseBundle, mutation: Mutation) -> CaseBundle:
         )
     elif mutation.kind == "decisive_evidence_deletion":
         assert original is not None
-        del windows[mutation.source_id][mutation.window_id]
+        windows[mutation.source_id][mutation.window_id] = None
     elif mutation.kind == "irrelevant_padding":
-        source = max(windows)
-        next_id = max(item for rows in windows.values() for item in rows) + 1
-        sample = next(iter(windows[source].values()))
-        windows[source][next_id] = sample.model_copy(
+        overlay_ids = {item for rows in (bundle._frozen_windows or {}).values() for item in rows}
+        current_ids = {item for rows in windows.values() for item in rows} | overlay_ids
+        next_id = max(current_ids, default=0) + 1
+        if next_id in overlay_ids:
+            raise VeridirError(
+                "PADDING_ID_CONFLICT", "Synthetic padding would reuse an original window ID"
+            )
+        source = max(bundle.sources)
+        samples = [
+            candidate for candidate in windows.get(source, {}).values() if candidate is not None
+        ]
+        if not samples:
+            raise VeridirError(
+                "PADDING_SOURCE_EMPTY", "Padding cannot imply coverage for an empty source"
+            )
+        windows[source][next_id] = samples[0].model_copy(
             update={"window_id": next_id, "raw_text": mutation.replacement_text}
         )
     elif mutation.kind != "identifier_rename":
@@ -72,8 +84,11 @@ def substitute_evidence(bundle: CaseBundle, mutation: Mutation) -> CaseBundle:
         case_db_sha256=bundle.case_db_sha256,
         audit_sha256=bundle.audit_sha256,
         logical_case_digest=previous_digest,
-        connection=sqlite3.connect(":memory:"),
+        connection=bundle.connection,
+        owns_connection=False,
         _frozen_windows=windows,
+        _snapshot=bundle._snapshot,
+        case_path=bundle.case_path,
         consumed_windows=dict(bundle.consumed_windows),
         audit_path=bundle.audit_path,
         audit_stamp=bundle.audit_stamp,
