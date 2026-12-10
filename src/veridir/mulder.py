@@ -1,4 +1,5 @@
 import hashlib
+import math
 import os
 import re
 import sqlite3
@@ -10,6 +11,7 @@ from typing import Any
 from pydantic import ValidationError
 
 from veridir.canonical import digest
+from veridir.clock import parse_rfc3339
 from veridir.errors import VeridirError
 from veridir.models import (
     AuditRecord,
@@ -242,6 +244,22 @@ def _load_audit(
                     raw_object = loads_value(raw.decode("utf-8"))
                     if not isinstance(raw_object, dict):
                         raise ValueError("audit record must be an object")
+                    if not isinstance(raw_object.get("timestamp"), str):
+                        raise ValueError("missing audit timestamp")
+                    parse_rfc3339(raw_object["timestamp"], field="audit.timestamp")
+                    record_duration = raw_object.get("duration_ms")
+                    if raw_object.get("type") in {"tool_call", "ingestion"} and (
+                        isinstance(record_duration, bool)
+                        or not isinstance(record_duration, (int, float))
+                        or not math.isfinite(record_duration)
+                        or record_duration < 0
+                    ):
+                        raise ValueError("invalid audit duration_ms")
+                    status = raw_object.get("status")
+                    if status is not None and (
+                        not isinstance(status, str) or status not in {"success", "error", "failed"}
+                    ):
+                        raise ValueError("unknown status")
                     if raw_object.get("type") == "ingestion":
                         ingestions.append(IngestionRecord.model_validate(raw_object))
                         continue

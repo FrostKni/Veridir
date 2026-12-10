@@ -45,6 +45,25 @@ def test_audit_duplicate_keys_nan_and_duplicate_ids_have_line_numbers(tmp_path: 
     assert exc.value.code == "AUDIT_SCHEMA_ERROR"
 
 
+@pytest.mark.parametrize(
+    "mutation",
+    [
+        {"status": []},
+        {"timestamp": "not-a-time"},
+        {"duration_ms": "NaN"},
+        {"duration_ms": True},
+        {"duration_ms": -1},
+    ],
+)
+def test_audit_scalar_validation_has_line_errors(
+    tmp_path: Path, mutation: dict[str, object]
+) -> None:
+    db = database(tmp_path / "case.db", host_ids=1)
+    record = json.loads(audit(tmp_path / "base.jsonl").read_text()) | mutation
+    with pytest.raises(VeridirError, match="AUDIT_SCHEMA_ERROR.*line 1"):
+        load_case(db, audit(tmp_path / "bad.jsonl", json.dumps(record)))
+
+
 def test_missing_audit_status_is_valid_and_optional_sources_do_not_open(tmp_path: Path) -> None:
     db = database(tmp_path / "case.db", host_ids=1)
     record = json.loads(audit(tmp_path / "base.jsonl").read_text())
