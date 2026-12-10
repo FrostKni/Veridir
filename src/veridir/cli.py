@@ -53,5 +53,11 @@ def verify(
             counterfactual=counterfactual,
         )
     except VeridirError as exc:
-        raise click.ClickException(f"{exc.code}: {exc}") from exc
+        error_status = {"OUTPUT_UNSAFE": 5, "OUTPUT_UNWRITABLE": 5}.get(exc.code)
+        if error_status is None:
+            error_status = (
+                4 if exc.code.startswith("provider_") or exc.code == "context_limit_exceeded" else 3
+            )
+        click.echo(f"{exc.code}: {exc.message}", err=True)
+        raise click.exceptions.Exit(error_status) from exc
     raise click.exceptions.Exit(status)

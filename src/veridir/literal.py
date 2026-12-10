@@ -43,13 +43,17 @@ def verify_literal(claim: Claim, bundle: CaseBundle) -> ClaimEvaluation:
         )
     reasons: list[str] = []
     invalid = False
+    mismatched = False
     for ref in claim.evidence_refs:
         reason, _ = validate_ref(bundle, ref)
         if reason:
             reasons.append(reason)
-            invalid = True
+            invalid |= reason != "no_match"
+            mismatched |= reason == "no_match"
     if invalid:
         return result("literal", "unknown", reasons)
+    if mismatched:
+        return result("literal", "unsupported", ["no_match"])
     if claim.predicate == "association":
         if not claim.object or not claim.relationship_evidence:
             return result("model_semantic", "unknown", ["missing_relationship"])

@@ -35,6 +35,8 @@ def validate_ref(bundle: CaseBundle, ref: EvidenceRef) -> tuple[str, int | None]
         return "dangling_ref", None
     if bundle.sources[ref.source_id].stored_slice != "readable":
         return "evidence_unavailable", None
-    if ref.end > len(window.raw_text) or window.raw_text[ref.start : ref.end] != ref.quote:
+    if ref.end > len(window.raw_text):
         return "invalid_ref", None
+    if window.raw_text[ref.start : ref.end] != ref.quote:
+        return "no_match", None
     return "", ref.source_id

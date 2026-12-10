@@ -49,8 +49,8 @@ def test_claim_refs_are_validated_against_snapshot_finding_closure(tmp_path: Pat
     from veridir.providers.manual import ManualProvider
 
     invalid = locator()
-    invalid["start"] = 1
-    invalid["end"] = int(invalid["end"]) + 1
+    invalid["start"] = 50
+    invalid["end"] = int(invalid["end"]) + 50
     with pytest.raises(VeridirError, match="locator"):
         ManualProvider.from_claims([claim(evidence_refs=[invalid])], bundle)
     provider = ManualProvider.from_claims([claim(evidence_refs=[locator()])], bundle)

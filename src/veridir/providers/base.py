@@ -25,7 +25,9 @@ class ClaimProvider(Protocol):
     def extract(self, case: CaseBundle) -> ProviderResult: ...
 
 
-def canonical_claims(claims: list[Claim], case: CaseBundle) -> list[Claim]:
+def canonical_claims(
+    claims: list[Claim], case: CaseBundle, *, require_resolved_refs: bool = False
+) -> list[Claim]:
     from veridir.errors import VeridirError
     from veridir.references import validate_ref
 
@@ -39,7 +41,9 @@ def canonical_claims(claims: list[Claim], case: CaseBundle) -> list[Claim]:
             raise VeridirError("CLAIM_SCHEMA_ERROR", "Dangling finding ID")
         for ref in claim.evidence_refs:
             reason, _ = validate_ref(case, ref)
-            if reason:
+            if reason and (
+                require_resolved_refs or claim.source == "model" or reason == "invalid_ref"
+            ):
                 raise VeridirError("CLAIM_SCHEMA_ERROR", f"Invalid structured locator: {reason}")
         identified = claim.identified()
         if identified.claim_id in identities:

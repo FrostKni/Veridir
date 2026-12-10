@@ -23,6 +23,7 @@ class CaseManifest(StrictModel):
     version: int = Field(ge=1)
     case_db_sha256: str | None = None
     audit_sha256: str | None = None
+    evidence_roots: list[Path] = Field(default_factory=list)
 
 
 def load_manifest(path: Path | None) -> CaseManifest | None:

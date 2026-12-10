@@ -1,0 +1,119 @@
+{
+  "claims": [
+    {
+      "finding_id": "f1",
+      "text": "spinlock.exe observed at exact stored timestamp",
+      "subject": {
+        "kind": "process",
+        "id": "spinlock.exe",
+        "host_scope": "host-1"
+      },
+      "predicate": "observed",
+      "expected_observation": "spinlock.exe spawned at 2026-01-10T09:01:02Z",
+      "evidence_refs": [
+        {
+          "finding_id": "f1",
+          "tool_call_id": "tc_positive",
+          "source_id": 1,
+          "window_id": 1,
+          "start": 0,
+          "end": 44,
+          "quote": "spinlock.exe spawned at 2026-01-10T09:01:02Z"
+        }
+      ]
+    },
+    {
+      "finding_id": "f1",
+      "text": "spinlock.exe associated with host-1",
+      "subject": {
+        "kind": "process",
+        "id": "spinlock.exe",
+        "host_scope": "host-1"
+      },
+      "predicate": "association",
+      "object": {
+        "kind": "host",
+        "id": "host-1",
+        "host_scope": "host-1"
+      },
+      "relationship_evidence": "manual candidate for bounded model association",
+      "evidence_refs": [
+        {
+          "finding_id": "f1",
+          "tool_call_id": "tc_positive",
+          "source_id": 1,
+          "window_id": 1,
+          "start": 0,
+          "end": 44,
+          "quote": "spinlock.exe spawned at 2026-01-10T09:01:02Z"
+        }
+      ],
+      "source": "model"
+    },
+    {
+      "finding_id": "f1",
+      "text": "explicit contrary observation in this same stored record",
+      "subject": {
+        "kind": "process",
+        "id": "example.exe",
+        "host_scope": "host-1"
+      },
+      "predicate": "observed",
+      "expected_observation": "example.exe never ran",
+      "evidence_refs": [
+        {
+          "finding_id": "f1",
+          "tool_call_id": "tc_positive",
+          "source_id": 1,
+          "window_id": 1,
+          "start": 0,
+          "end": 44,
+          "quote": "spinlock.exe spawned at 2026-01-10T09:01:02Z"
+        }
+      ],
+      "counterexample": "spinlock.exe spawned at 2026-01-10T09:01:02Z"
+    },
+    {
+      "finding_id": "f1",
+      "text": "example.exe absent in bounded stored scope",
+      "subject": {
+        "kind": "process",
+        "id": "example.exe",
+        "host_scope": "host-1"
+      },
+      "predicate": "absence",
+      "absence_query": {
+        "operator": "literal_contains",
+        "value": "example.exe",
+        "case_sensitive": true,
+        "source_ids": [
+          1
+        ],
+        "start": "2026-01-01T00:00:00Z",
+        "end": "2026-01-02T00:00:00Z"
+      }
+    },
+    {
+      "finding_id": "f1",
+      "text": "Observation with dangling evidence",
+      "subject": {
+        "kind": "process",
+        "id": "missing.exe",
+        "host_scope": "host-1"
+      },
+      "predicate": "observed",
+      "expected_observation": "not stored",
+      "evidence_refs": [
+        {
+          "finding_id": "f1",
+          "tool_call_id": "tc_positive",
+          "source_id": 1,
+          "window_id": 404,
+          "start": 0,
+          "end": 44,
+          "quote": "spinlock.exe spawned at 2026-01-10T09:01:02Z"
+        }
+      ]
+    }
+  ]
+}

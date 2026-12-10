@@ -53,9 +53,8 @@ def test_deleted_window_makes_evaluation_unknown(bundle) -> None:
 
 
 def test_bad_coordinates_are_unknown_instead_of_unsupported(bundle) -> None:
-    ref = locator()
-    ref["start"] = 1
-    ref["end"] = int(ref["end"]) + 1
+    ref = make_claim().evidence_refs[0]
+    ref = ref.model_copy(update={"start": ref.start + 50, "end": ref.end + 50})
     result = verify_literal(make_claim(evidence_refs=[ref]), bundle)
     assert result.verdict == "unknown"
     assert "invalid_ref" in result.reasons
