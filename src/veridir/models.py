@@ -7,8 +7,6 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, StrictInt, StrictStr, model_validator
 
-from veridir.errors import VeridirError
-
 
 class StrictModel(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True, validate_default=True)
@@ -95,6 +93,7 @@ class AuditRecord(StrictModel):
     @property
     def succeeded(self) -> bool:
         return self.status is None or self.status == "success"
+
     sub_calls: list[str] = Field(default_factory=list)
     batch_id: str | None = None
 
@@ -117,8 +116,6 @@ class Claim(StrictModel):
     def identified(self) -> Claim:
         from veridir.canonical import digest
 
-        if self.claim_id and not self.claim_id.startswith("sha256:"):
-            raise VeridirError("CLAIM_SCHEMA_ERROR", "claim_id must be content-derived")
         content = self.model_dump(exclude={"claim_id"})
         return self.model_copy(update={"claim_id": f"sha256:{digest(content)}"})
 
