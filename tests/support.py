@@ -77,6 +77,7 @@ def database(path: Path, *, window_count: int = 2, host_ids: int = 2) -> Path:
 
 def audit(path: Path, text: str | None = None) -> Path:
     record = {
+        "type": "tool_call",
         "tool_call_id": "tc_positive",
         "tool_name": "extract_processes",
         "params": {"source_id": 1},

@@ -81,6 +81,7 @@ class FindingRecord(StrictModel):
 
 
 class AuditRecord(StrictModel):
+    type: Literal["tool_call"] = "tool_call"
     tool_call_id: str
     tool_name: str
     params: dict[str, Any]
@@ -96,6 +97,17 @@ class AuditRecord(StrictModel):
 
     sub_calls: list[str] = Field(default_factory=list)
     batch_id: str | None = None
+
+
+class IngestionRecord(StrictModel):
+    type: Literal["ingestion"] = "ingestion"
+    source_name: str
+    source_path: str
+    source_hash: str
+    extractor: str
+    window_count: int
+    duration_ms: int | float
+    timestamp: str
 
 
 class Claim(StrictModel):
@@ -156,6 +168,9 @@ class CaseBundle:
     sources: dict[int, SourceRecord]
     findings: dict[str, FindingRecord]
     audits: dict[str, AuditRecord]
+    ingestions: list[IngestionRecord]
+    metadata: dict[str, Any]
+    submission_events: list[dict[str, Any]]
     questions: list[dict[str, Any]]
     case_db_sha256: str
     audit_sha256: str

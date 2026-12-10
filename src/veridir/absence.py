@@ -1,0 +1,162 @@
+from datetime import datetime
+from typing import Literal
+
+from pydantic import Field
+
+from veridir.clock import format_timestamp, parse_interval, parse_rfc3339
+from veridir.errors import VeridirError
+from veridir.manifest import CaseManifest
+from veridir.models import AbsenceQuery, AuditRecord, CaseBundle, Claim, StrictModel, WindowRecord
+from veridir.mulder import BOOKKEEPING_TOOLS, assert_input_unchanged
+
+AbsenceVerdict = Literal["grounded", "contradicted", "unknown"]
+
+
+class AbsenceResult(StrictModel):
+    claim_id: str
+    finding_id: str | None
+    verdict: AbsenceVerdict
+    reasons: list[str]
+    coverage_status: Literal["complete", "unknown"]
+    statement: str | None = None
+    missing_sources: list[int] = Field(default_factory=list)
+    failed_sources: list[int] = Field(default_factory=list)
+    matched_windows: list[int] = Field(default_factory=list)
+    scope: AbsenceQuery | None = None
+    original_file: str = "not_attempted"
+    slice_to_origin_link: str = "unverified"
+
+
+def _cover_intervals(calls: list[AuditRecord], start: datetime, end: datetime) -> bool:
+    intervals: list[tuple[datetime, datetime]] = []
+    for call in calls:
+        if not isinstance(call.params.get("start"), str) or not isinstance(
+            call.params.get("end"), str
+        ):
+            continue
+        try:
+            intervals.append(parse_interval(call.params["start"], call.params["end"]))
+        except VeridirError:
+            continue
+    cursor = start
+    for left, right in sorted(intervals):
+        if right <= cursor:
+            continue
+        if left > cursor:
+            return False
+        cursor = max(cursor, right)
+        if cursor >= end:
+            return True
+    return False
+
+
+def evaluate_absence(
+    claim: Claim, bundle: CaseBundle, manifest: CaseManifest | None
+) -> AbsenceResult:
+    query = claim.absence_query
+    if query is None:
+        raise VeridirError("ABSENCE_SCHEMA_ERROR", "Absence claim needs an explicit snapshot query")
+    try:
+        start, end = parse_interval(query.start, query.end)
+    except VeridirError as exc:
+        raise VeridirError("INVALID_INTERVAL", str(exc)) from exc
+    reasons: set[str] = set()
+    missing: set[int] = set()
+    failed: set[int] = set()
+    matched: set[int] = set()
+    if manifest is None or manifest.case_id != bundle.case_id:
+        reasons.add("manifest_unavailable" if manifest is None else "manifest_case_mismatch")
+    elif manifest.case_db_sha256 and manifest.case_db_sha256 != bundle.case_db_sha256:
+        reasons.add("stale_case_snapshot")
+    elif manifest.audit_sha256 and manifest.audit_sha256 != bundle.audit_sha256:
+        reasons.add("stale_audit_snapshot")
+    else:
+        required = {item.source_id: item for item in manifest.required_sources}
+        if set(query.source_ids) != set(required):
+            reasons.add("scope_not_from_snapshot_manifest")
+        for source_id in sorted(set(query.source_ids)):
+            if source_id not in bundle.sources or source_id not in required:
+                missing.add(source_id)
+                reasons.add("required_source_missing")
+                continue
+            source = bundle.sources[source_id]
+            if required[source_id].host_scope != source.host_scope:
+                reasons.add("host_scope_mismatch")
+            if source.stored_slice != "readable":
+                failed.add(source_id)
+                reasons.add("evidence_unavailable")
+            if source.windows_hash is None or bundle.windows_integrity(source_id) != "complete":
+                failed.add(source_id)
+                reasons.add("coverage_unknown")
+            if not any(
+                item.source_path == source.source_path
+                and item.source_hash == source.source_hash
+                and item.window_count > 0
+                for item in bundle.ingestions
+            ):
+                failed.add(source_id)
+                reasons.add("source_ingestion_incomplete")
+            calls = [
+                call
+                for call in bundle.audits.values()
+                if call.succeeded
+                and call.tool_name not in BOOKKEEPING_TOOLS
+                and call.params.get("source_id") == source_id
+            ]
+            if not calls:
+                failed.add(source_id)
+                reasons.add("successful_source_query_missing")
+            elif not _cover_intervals(calls, start, end):
+                failed.add(source_id)
+                reasons.add("query_interval_gap")
+            for window in bundle.windows([source_id]):
+                if window.event_time is None:
+                    failed.add(source_id)
+                    reasons.add("missing_event_time")
+                    continue
+                try:
+                    timestamp = parse_rfc3339(window.event_time, field="window.event_time")
+                except VeridirError:
+                    failed.add(source_id)
+                    reasons.add("invalid_event_time")
+                    continue
+                if start <= timestamp < end and _matches(query, window):
+                    matched.add(window.window_id)
+    try:
+        assert_input_unchanged(bundle)
+    except VeridirError:
+        reasons.add("stale_case_snapshot")
+    verdict: AbsenceVerdict = (
+        "contradicted" if matched else "grounded" if not reasons else "unknown"
+    )
+    if matched:
+        reasons.add("literal_match")
+    statement = None
+    if not reasons and not matched:
+        ids = ", ".join(str(item) for item in sorted(query.source_ids))
+        sensitivity = "case-sensitive" if query.case_sensitive else "case-insensitive"
+        statement = (
+            f"No {query.value} was found in source_ids [{ids}], interval "
+            f"{format_timestamp(start)}/{format_timestamp(end)}, exact {sensitivity} "
+            f"{query.operator}. This is not evidence of absence outside that stored-slice scope."
+        )
+    origin = bundle.sources.get(query.source_ids[0])
+    return AbsenceResult(
+        claim_id=claim.claim_id,
+        finding_id=claim.finding_id,
+        verdict=verdict,
+        reasons=sorted(reasons),
+        coverage_status="complete" if not reasons else "unknown",
+        statement=statement,
+        missing_sources=sorted(missing),
+        failed_sources=sorted(failed),
+        matched_windows=sorted(matched),
+        scope=query,
+        original_file=origin.original_file if origin else "not_attempted",
+    )
+
+
+def _matches(query: AbsenceQuery, window: WindowRecord) -> bool:
+    text = window.raw_text if query.case_sensitive else window.raw_text.casefold()
+    value = query.value if query.case_sensitive else query.value.casefold()
+    return value in text

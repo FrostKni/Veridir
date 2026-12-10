@@ -10,7 +10,14 @@ from pydantic import ValidationError
 
 from veridir.canonical import digest
 from veridir.errors import VeridirError
-from veridir.models import AuditRecord, CaseBundle, FindingRecord, SourceRecord, WindowRecord
+from veridir.models import (
+    AuditRecord,
+    CaseBundle,
+    FindingRecord,
+    IngestionRecord,
+    SourceRecord,
+    WindowRecord,
+)
 from veridir.strict_json import loads_value
 
 PAGE_SIZE = 500
@@ -167,11 +174,21 @@ def stable_file_fingerprint(path: Path) -> tuple[str, tuple[int, int, int, int, 
     return _fingerprint(path)
 
 
-def _load_audit(path: Path) -> tuple[dict[str, AuditRecord], str]:
+def _string_list(value: Any, label: str) -> list[str]:
+    if not isinstance(value, list) or not all(isinstance(item, str) for item in value):
+        raise VeridirError("AUDIT_SCHEMA_ERROR", f"{label} must be a string list")
+    return value
+
+
+def _load_audit(
+    path: Path,
+) -> tuple[dict[str, AuditRecord], list[IngestionRecord], list[dict[str, Any]], str]:
     if not path.is_file():
         raise VeridirError("AUDIT_NOT_FOUND", "Audit log not found")
     original, _ = _fingerprint(path)
     calls: dict[str, AuditRecord] = {}
+    ingestions: list[IngestionRecord] = []
+    submission_events: list[dict[str, Any]] = []
     try:
         with path.open("rb") as lines:
             for number, raw in enumerate(lines, 1):
@@ -183,6 +200,22 @@ def _load_audit(path: Path) -> tuple[dict[str, AuditRecord], str]:
                     raw_object = loads_value(raw.decode("utf-8"))
                     if not isinstance(raw_object, dict):
                         raise ValueError("audit record must be an object")
+                    if raw_object.get("type") == "ingestion":
+                        ingestions.append(IngestionRecord.model_validate(raw_object))
+                        continue
+                    if raw_object.get("type") == "finding":
+                        _string_list(raw_object.get("evidence_refs"), "finding.evidence_refs")
+                        if not isinstance(raw_object.get("finding_id"), str) or not isinstance(
+                            raw_object.get("timestamp"), str
+                        ):
+                            raise ValueError("invalid finding event")
+                        submission_events.append(raw_object)
+                        continue
+                    if raw_object.get("type") != "tool_call" or not all(
+                        isinstance(raw_object.get(key), str)
+                        for key in ("tool_call_id", "tool_name", "output_hash", "timestamp")
+                    ):
+                        raise ValueError("unsupported audit record or missing tool-call field")
                     if raw_object.get("status") not in {None, "success", "error", "failed"}:
                         raise ValueError("unknown status")
                     call = AuditRecord.model_validate(raw_object)
@@ -211,7 +244,7 @@ def _load_audit(path: Path) -> tuple[dict[str, AuditRecord], str]:
                 )
             seen.add(child_id)
             pending.extend(calls[child_id].sub_calls)
-    return calls, original
+    return calls, ingestions, submission_events, original
 
 
 def _rows(
@@ -369,7 +402,7 @@ def load_case(
 ) -> CaseBundle:
     if not case_db.exists():
         raise VeridirError("CASE_NOT_FOUND", "Case database not found")
-    audits, audit_hash = _load_audit(audit_jsonl)
+    audits, ingestions, submissions, audit_hash = _load_audit(audit_jsonl)
     try:
         path = case_db.resolve(strict=True)
     except FileNotFoundError as exc:
@@ -423,6 +456,9 @@ def load_case(
             sources=sources,
             findings=findings,
             audits=audits,
+            ingestions=ingestions,
+            metadata=metadata[0],
+            submission_events=submissions,
             questions=questions,
             case_db_sha256=case_hash,
             audit_sha256=audit_hash,
@@ -438,6 +474,8 @@ def load_case(
                 "findings": [item.model_dump() for item in findings.values()],
                 "questions": questions,
                 "audit_sha256": audit_hash,
+                "ingestions": [item.model_dump() for item in ingestions],
+                "submission_events": submissions,
             }
         )
         _validate_refs(bundle)

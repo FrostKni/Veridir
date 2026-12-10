@@ -54,7 +54,9 @@ def verify_literal(claim: Claim, bundle: CaseBundle) -> ClaimEvaluation:
         if not claim.object or not claim.relationship_evidence:
             return result("model_semantic", "unknown", ["missing_relationship"])
         return result(
-            "model_semantic", "inferred", ["bounded_model_inference"],
+            "model_semantic",
+            "inferred",
+            ["bounded_model_inference"],
             quotes=[ref.quote for ref in claim.evidence_refs],
         )
     if claim.predicate != "observed" or not claim.expected_observation or not claim.evidence_refs:
@@ -64,7 +66,10 @@ def verify_literal(claim: Claim, bundle: CaseBundle) -> ClaimEvaluation:
         window = bundle.window(ref.window_id, ref.source_id)
         if window is not None and expected in window.raw_text:
             return result(
-                "literal", "grounded", ["exact_match"], quotes=[ref.quote],
+                "literal",
+                "grounded",
+                ["exact_match"],
+                quotes=[ref.quote],
                 original_file=bundle.sources[ref.source_id].original_file,
             )
     return result("literal", "unsupported", ["no_match"])
