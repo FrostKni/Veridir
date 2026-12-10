@@ -1,4 +1,7 @@
+from collections.abc import Callable
+from importlib import import_module
 from pathlib import Path
+from typing import cast
 
 import click
 
@@ -34,7 +37,9 @@ def verify(
     counterfactual: bool,
 ) -> None:
     """Verify a read-only Mulder case snapshot."""
-    from veridir.report import verify_case
+    verify_case = cast(
+        Callable[..., int], import_module("veridir.report").verify_case
+    )
 
     try:
         status = verify_case(
