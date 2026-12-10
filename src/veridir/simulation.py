@@ -5,7 +5,8 @@ from pydantic import Field
 
 from veridir.clock import parse_rfc3339
 from veridir.errors import VeridirError
-from veridir.models import CaseBundle, StrictModel
+from veridir.models import CaseBundle, EvidenceRef, StrictModel
+from veridir.references import validate_ref
 
 
 class ProposedAction(StrictModel):
@@ -24,7 +25,7 @@ class ProposedAction(StrictModel):
     policy_version: Literal["v1"]
     max_blast_radius: Literal[1]
     success_checks: list[Literal["logical_hash_unchanged", "resolved_references"]]
-    citations: list[dict[str, str]] = Field(default_factory=list)
+    citations: list[EvidenceRef] = Field(default_factory=list)
 
 
 class SimulationResult(StrictModel):
@@ -42,7 +43,15 @@ def simulate_action(action: ProposedAction, state: CaseBundle) -> SimulationResu
     hashes = {"case_db_sha256": state.case_db_sha256, "audit_sha256": state.audit_sha256}
     reason = "eligible_dry_run_only"
     eligible = True
-    checks = ["logical_hash_unchanged", "resolved_references"]
+    expected_checks = ["logical_hash_unchanged", "resolved_references"]
+    hashes_unchanged = False
+    try:
+        from veridir.mulder import assert_input_unchanged
+
+        assert_input_unchanged(state, verify_bytes=True)
+        hashes_unchanged = True
+    except VeridirError:
+        pass
     if action.action not in {"proposed_snapshot", "report_citations"}:
         eligible, reason = False, "blocked_unsupported_action"
     elif (
@@ -51,8 +60,21 @@ def simulate_action(action: ProposedAction, state: CaseBundle) -> SimulationResu
         or action.target not in state.sources
     ):
         eligible, reason = False, "unresolved_snapshot"
-    elif action.preconditions != ["resolved_snapshot"] or set(action.success_checks) != set(checks):
+    elif action.preconditions != ["resolved_snapshot"] or set(action.success_checks) != set(
+        expected_checks
+    ):
         eligible, reason = False, "invalid_preconditions_or_success_checks"
+    elif action.action == "report_citations" and not action.citations:
+        eligible, reason = False, "unresolved_citations"
+    elif action.citations and any(
+        citation.source_id != action.target
+        or citation.finding_id not in state.findings
+        or validate_ref(state, citation)[0]
+        for citation in action.citations
+    ):
+        eligible, reason = False, "unresolved_citations"
+    elif not hashes_unchanged:
+        eligible, reason = False, "stale_snapshot"
     else:
         try:
             if parse_rfc3339(action.expires_at) <= datetime.now(UTC):
@@ -65,10 +87,15 @@ def simulate_action(action: ProposedAction, state: CaseBundle) -> SimulationResu
         eligible=eligible,
         reason=reason,
         original_hashes=hashes,
-        hashes_unchanged=hashes
-        == {
-            "case_db_sha256": state.case_db_sha256,
-            "audit_sha256": state.audit_sha256,
-        },
-        checks=checks,
+        hashes_unchanged=hashes_unchanged,
+        checks=(["logical_hash_unchanged"] if hashes_unchanged else [])
+        + (
+            ["resolved_references"]
+            if eligible
+            or action.action == "proposed_snapshot"
+            and not action.citations
+            and action.target in state.sources
+            and action.preconditions == ["resolved_snapshot"]
+            else []
+        ),
     )

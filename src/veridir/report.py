@@ -4,10 +4,11 @@ import sqlite3
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlsplit
 
 from veridir import __version__
 from veridir.absence import evaluate_absence
-from veridir.canonical import canonical_bytes
+from veridir.canonical import canonical_bytes, digest
 from veridir.errors import VeridirError
 from veridir.literal import verify_literal
 from veridir.manifest import bind_manifest, load_manifest
@@ -65,7 +66,7 @@ def verify_case(
         raise VeridirError("AUDIT_NOT_FOUND", "Audit log not found")
     bundle = load_case(case_db, audit_jsonl)
     try:
-        protected = [case_db, audit_jsonl]
+        protected = [case_db, audit_jsonl] + ([claims] if claims else [])
         case_manifest = bind_manifest(load_manifest(manifest), bundle)
         manifest_hash = stable_file_fingerprint(manifest)[0] if manifest is not None else None
         if manifest is not None:
@@ -117,9 +118,24 @@ def verify_case(
         for item in claim_data:
             verdict = item["verdict"]
             verdict_counts[verdict] = verdict_counts.get(verdict, 0) + 1
-        prompt_bytes = result.request_digest.encode() if result.request_digest else b""
+        prompt_bytes = result.prompt_bytes or b""
+        provider_origin = (
+            f"{urlsplit(base_url).scheme}://{urlsplit(base_url).netloc}" if base_url else None
+        )
         provider_config = canonical_bytes(
-            {"kind": result.kind, "requested_model": result.requested_model, "base_origin": None}
+            {
+                "kind": result.kind,
+                "requested_model": result.requested_model,
+                "schema": SCHEMA_VERSION,
+                "manifest": case_manifest.model_dump(mode="json") if case_manifest else None,
+                "manual_candidates": sorted(
+                    (claim.model_dump(mode="json") for claim in manual.claims),
+                    key=lambda claim: claim["claim_id"],
+                ),
+                "origin": f"{urlsplit(base_url).scheme}://{urlsplit(base_url).netloc}"
+                if base_url
+                else None,
+            }
         )
         request_id = hashlib.sha256(
             bundle.logical_case_digest.encode()
@@ -127,10 +143,24 @@ def verify_case(
             + prompt_bytes
             + provider_config
         ).hexdigest()
+        coverage_unknown = not absence_data or any(
+            item["coverage_status"] != "complete" for item in absence_data
+        )
+        missing_sources = sorted(
+            (
+                {item.source_id for item in case_manifest.required_sources}
+                if case_manifest
+                else set()
+            )
+            - set(bundle.sources)
+        )
+        failed_sources = sorted({sid for item in absence_data for sid in item["failed_sources"]})
         result_id = hashlib.sha256(
             request_id.encode()
             + canonical_bytes([claim.model_dump(exclude_none=False) for claim in result.claims])
+            + (result.response_bytes or b"")
             + canonical_bytes(claim_data)
+            + canonical_bytes(absence_data)
         ).hexdigest()
         report: dict[str, Any] = {
             "schema_version": SCHEMA_VERSION,
@@ -140,7 +170,14 @@ def verify_case(
             "request_id": request_id,
             "result_id": result_id,
             "run_status": "degraded"
-            if all_unknown or all_failed or result.extraction_failed
+            if all_unknown
+            or all_failed
+            or result.extraction_failed
+            or result.kind == "openai-compatible"
+            and result.empty > 0
+            or not claim_data
+            and not absence_data
+            or coverage_unknown
             else "complete",
             "case_id": bundle.case_id,
             "generated_at": datetime.now(UTC).isoformat(),
@@ -154,29 +191,41 @@ def verify_case(
                 "kind": provider,
                 "request_digest": result.request_digest,
                 "raw_response_digest": result.raw_response_digest,
+                "schema_digest": digest(
+                    {"schema_version": SCHEMA_VERSION, "provider_kind": provider}
+                ),
+                "origin": provider_origin,
                 "requested_model": result.requested_model,
                 "returned_model": result.returned_model,
                 "extracted": result.extracted,
                 "empty": result.empty,
                 "extraction_failed": result.extraction_failed,
+                "candidate_total": result.candidate_total,
+                "missing_candidates": sorted(
+                    {
+                        claim.finding_id
+                        for claim in manual.claims
+                        if claim.predicate == "association" and claim.finding_id
+                    }
+                    - {claim.finding_id for claim in result.claims if claim.finding_id}
+                )
+                if provider == "openai-compatible"
+                else [],
             },
             "coverage": {
-                "state": "complete" if case_manifest else "unknown",
+                "state": "unknown" if coverage_unknown else "complete",
                 "counts": {"sources": len(bundle.sources), "findings": len(bundle.findings)},
                 "required_sources": [item.source_id for item in case_manifest.required_sources]
                 if case_manifest
                 else [],
-                "missing_sources": sorted(
-                    {sid for item in absence_data for sid in item["missing_sources"]}
-                ),
-                "failed_sources": sorted(
-                    {sid for item in absence_data for sid in item["failed_sources"]}
-                ),
+                "missing_sources": missing_sources,
+                "failed_sources": failed_sources,
                 "slice_to_origin_link": "unverified",
             },
             "claims": claim_data,
             "absence_findings": absence_data,
-            "warnings": bundle.load_warnings,
+            "warnings": bundle.load_warnings
+            + (["no_evaluable_claims"] if not claim_data and not absence_data else []),
             "summary": {
                 "verdict_counts": verdict_counts,
                 "unknown_evaluation_count": all_unknown,
@@ -195,6 +244,9 @@ def verify_case(
             from veridir.baseline import run_counterfactuals
 
             report["counterfactual"] = run_counterfactuals(bundle, manual.claims, case_manifest)
+        from veridir.mulder import assert_input_unchanged
+
+        assert_input_unchanged(bundle, verify_bytes=True)
         atomic_report(out, canonical_bytes(report) + b"\n", protected, evidence_roots)
         return int(report["run_status"] == "degraded")
     finally:

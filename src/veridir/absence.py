@@ -7,7 +7,8 @@ from veridir.clock import format_timestamp, parse_interval, parse_rfc3339
 from veridir.errors import VeridirError
 from veridir.manifest import CaseManifest
 from veridir.models import AbsenceQuery, AuditRecord, CaseBundle, Claim, StrictModel, WindowRecord
-from veridir.mulder import BOOKKEEPING_TOOLS, assert_input_unchanged
+from veridir.mulder import assert_input_unchanged
+from veridir.references import source_query
 
 AbsenceVerdict = Literal["grounded", "contradicted", "unknown"]
 
@@ -27,27 +28,21 @@ class AbsenceResult(StrictModel):
     slice_to_origin_link: str = "unverified"
 
 
-def _cover_intervals(calls: list[AuditRecord], start: datetime, end: datetime) -> bool:
-    intervals: list[tuple[datetime, datetime]] = []
+def _covering_interval(
+    calls: list[AuditRecord], start: datetime, end: datetime
+) -> tuple[datetime, datetime] | None:
     for call in calls:
-        if not isinstance(call.params.get("start"), str) or not isinstance(
-            call.params.get("end"), str
+        if not isinstance(call.params.get("t_start"), str) or not isinstance(
+            call.params.get("t_end"), str
         ):
             continue
         try:
-            intervals.append(parse_interval(call.params["start"], call.params["end"]))
+            left, right = parse_interval(call.params["t_start"], call.params["t_end"])
         except VeridirError:
             continue
-    cursor = start
-    for left, right in sorted(intervals):
-        if right <= cursor:
-            continue
-        if left > cursor:
-            return False
-        cursor = max(cursor, right)
-        if cursor >= end:
-            return True
-    return False
+        if left <= start and right >= end:
+            return left, right
+    return None
 
 
 def evaluate_absence(
@@ -88,27 +83,35 @@ def evaluate_absence(
             if source.windows_hash is None or bundle.windows_integrity(source_id) != "complete":
                 failed.add(source_id)
                 reasons.add("coverage_unknown")
-            if not any(
-                item.source_path == source.source_path
-                and item.source_hash == source.source_hash
-                and item.window_count > 0
+            window_count = sum(1 for _ in bundle.windows([source_id]))
+            matched_ingestions = [
+                item
                 for item in bundle.ingestions
-            ):
+                if item.source_name == source.source_name
+                and item.source_path == source.source_path
+                and item.source_hash == source.source_hash
+                and item.extractor == source.extractor
+            ]
+            if len(matched_ingestions) != 1 or matched_ingestions[0].window_count != window_count:
                 failed.add(source_id)
                 reasons.add("source_ingestion_incomplete")
             calls = [
                 call
                 for call in bundle.audits.values()
-                if call.succeeded
-                and call.tool_name not in BOOKKEEPING_TOOLS
-                and call.params.get("source_id") == source_id
+                if call.succeeded and call.tool_name == "search" and source_query(call, source)
             ]
+            scoped_query = _covering_interval(calls, start, end)
+            if any(call.params.get("max_results", 50) < window_count for call in calls):
+                failed.add(source_id)
+                reasons.add("query_result_truncated")
             if not calls:
                 failed.add(source_id)
                 reasons.add("successful_source_query_missing")
-            elif not _cover_intervals(calls, start, end):
+            elif scoped_query is None:
                 failed.add(source_id)
                 reasons.add("query_interval_gap")
+            if scoped_query is None:
+                continue
             for window in bundle.windows([source_id]):
                 if window.event_time is None:
                     failed.add(source_id)
@@ -120,15 +123,17 @@ def evaluate_absence(
                     failed.add(source_id)
                     reasons.add("invalid_event_time")
                     continue
-                if start <= timestamp < end and _matches(query, window):
+                if (
+                    scoped_query[0] <= timestamp < scoped_query[1]
+                    and start <= timestamp < end
+                    and _matches(query, window)
+                ):
                     matched.add(window.window_id)
     try:
         assert_input_unchanged(bundle)
     except VeridirError:
         reasons.add("stale_case_snapshot")
-    verdict: AbsenceVerdict = (
-        "contradicted" if matched else "grounded" if not reasons else "unknown"
-    )
+    verdict: AbsenceVerdict = "unknown" if reasons else "contradicted" if matched else "grounded"
     if matched:
         reasons.add("literal_match")
     statement = None

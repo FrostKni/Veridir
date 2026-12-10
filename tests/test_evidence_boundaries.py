@@ -37,8 +37,8 @@ def test_upstream_report_triggers_remain_read_only(tmp_path: Path) -> None:
             );
             INSERT INTO report_revisions VALUES (1, 0, 0, NULL);
             CREATE TRIGGER report_windows_insert AFTER INSERT ON windows BEGIN
-                UPDATE report_revisions SET snapshot = snapshot + 1 WHERE id = 1;
-            END;
+                    UPDATE report_revisions SET snapshot = snapshot + 1 WHERE id = 1;
+                    END;
         """)
     bundle = load_case(db, audit(tmp_path / "audit.jsonl"))
     assert bundle.case_id == "tiny"

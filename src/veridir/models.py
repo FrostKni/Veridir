@@ -55,6 +55,7 @@ class SourceRecord(StrictModel):
         "not_attempted"
     )
     slice_to_origin_link: Literal["unverified"] = "unverified"
+    integrity: Literal["unverified", "verified", "integrity_failure"] = "unverified"
 
 
 class WindowRecord(StrictModel):
@@ -170,6 +171,7 @@ class CaseBundle:
     audits: dict[str, AuditRecord]
     ingestions: list[IngestionRecord]
     metadata: dict[str, Any]
+    registries: list[dict[str, Any]]
     submission_events: list[dict[str, Any]]
     questions: list[dict[str, Any]]
     case_db_sha256: str
@@ -177,12 +179,16 @@ class CaseBundle:
     logical_case_digest: str
     connection: sqlite3.Connection = field(repr=False)
     window_page_sizes: list[int] = field(default_factory=list)
+    scalar_page_sizes: dict[str, list[int]] = field(default_factory=dict)
     load_warnings: list[str] = field(default_factory=list)
     append_only_claimed: bool = True
     integrity_unauthenticated: bool = True
     mutations: list[dict[str, Any]] = field(default_factory=list)
     _snapshot: tuple[int, int, int, int, int] = (0, 0, 0, 0, 0)
     case_path: Path | None = None
+    audit_path: Path | None = None
+    audit_stamp: tuple[int, int, int, int, int] = (0, 0, 0, 0, 0)
+    sidecar_stamps: dict[str, tuple[int, int, int, int, int] | None] = field(default_factory=dict)
     _frozen_windows: dict[int, dict[int, WindowRecord]] | None = field(default=None, repr=False)
     consumed_windows: dict[int, str] = field(default_factory=dict)
 
@@ -201,6 +207,9 @@ class CaseBundle:
         if self._frozen_windows is not None:
             row = self._frozen_windows.get(source_id, {}).get(window_id)
         else:
+            from veridir.mulder import assert_input_unchanged
+
+            assert_input_unchanged(self)
             row = self.connection.execute(
                 "SELECT window_id, source_id, line_start, line_end, event_time, raw_text "
                 "FROM windows WHERE window_id = ? AND source_id = ?",
@@ -232,7 +241,10 @@ class CaseBundle:
         actual = __import__("hashlib").blake2b()
         for window in self.windows([source_id]):
             actual.update(window.raw_text.encode("utf-8"))
-        return "complete" if actual.hexdigest() == expected else "coverage_unknown"
+        if actual.hexdigest() != expected:
+            self.sources[source_id].integrity = "integrity_failure"
+            return "coverage_unknown"
+        return "complete"
 
     def update_case_digest(self) -> None:
         from veridir.canonical import digest
@@ -245,4 +257,6 @@ class CaseBundle:
         )
 
     def close(self) -> None:
-        self.connection.close()
+        from veridir.mulder import close_snapshot_connection
+
+        close_snapshot_connection(self.connection)

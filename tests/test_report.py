@@ -63,6 +63,33 @@ def test_cli_emits_expected_verdicts_without_global_accuracy(tmp_path: Path) -> 
     assert report["run_id"] == json.loads(out.read_text())["run_id"]
 
 
+def test_semantic_ids_are_stable_and_material_inputs_change_result(tmp_path: Path) -> None:
+    paths = build_tiny_case(tmp_path / "case")
+    kwargs = dict(
+        case_db=paths["case"],
+        audit_jsonl=paths["audit"],
+        provider="manual",
+        claims=paths["claims"],
+        manifest=paths["manifest"],
+    )
+    first = tmp_path / "first.json"
+    second = tmp_path / "second.json"
+    verify_case(out=first, **kwargs)
+    verify_case(out=second, **kwargs)
+    left, right = json.loads(first.read_text()), json.loads(second.read_text())
+    assert left["run_id"] == right["run_id"]
+    assert left["result_id"] == right["result_id"]
+    assert left["input"]["logical_case_digest"] == right["input"]["logical_case_digest"]
+    manifest = json.loads(paths["manifest"].read_text())
+    manifest["collection_scope"]["description"] = "Materially changed collection scope"
+    paths["manifest"].write_text(json.dumps(manifest))
+    third = tmp_path / "third.json"
+    verify_case(out=third, **kwargs)
+    changed = json.loads(third.read_text())
+    assert left["run_id"] != changed["run_id"]
+    assert left["result_id"] != changed["result_id"]
+
+
 def test_cli_input_and_output_exit_codes(tmp_path: Path) -> None:
     runner = CliRunner()
     out = tmp_path / "report.json"
@@ -89,11 +116,23 @@ def test_real_cli_contrafactual_report_and_compatible_degraded_exit(tmp_path: Pa
     inputs = build_tiny_case(tmp_path / "fixtures")
     runner = CliRunner()
     before = paths_bytes(inputs)
-    result = runner.invoke(cli, [
-        "verify", "--case", str(inputs["case"]), "--audit", str(inputs["audit"]),
-        "--claims", str(inputs["claims"]), "--manifest", str(inputs["manifest"]),
-        "--out", str(output), "--counterfactual",
-    ])
+    result = runner.invoke(
+        cli,
+        [
+            "verify",
+            "--case",
+            str(inputs["case"]),
+            "--audit",
+            str(inputs["audit"]),
+            "--claims",
+            str(inputs["claims"]),
+            "--manifest",
+            str(inputs["manifest"]),
+            "--out",
+            str(output),
+            "--counterfactual",
+        ],
+    )
     assert result.exit_code == 1, result.output
     report = json.loads(output.read_text())
     assert report["counterfactual"]["metrics"]["nuisance_invariance_rate"] == 1.0
@@ -107,23 +146,93 @@ def paths_bytes(paths: dict[str, Path]) -> dict[str, bytes]:
 def test_missing_audit_and_provider_and_output_exit_statuses(tmp_path: Path) -> None:
     paths = build_tiny_case(tmp_path / "case")
     runner = CliRunner()
-    missing_audit = runner.invoke(cli, [
-        "verify", "--case", str(paths["case"]), "--audit", str(tmp_path / "missing.jsonl"),
-        "--out", str(tmp_path / "out.json"),
-    ])
+    missing_audit = runner.invoke(
+        cli,
+        [
+            "verify",
+            "--case",
+            str(paths["case"]),
+            "--audit",
+            str(tmp_path / "missing.jsonl"),
+            "--out",
+            str(tmp_path / "out.json"),
+        ],
+    )
     assert missing_audit.exit_code == 3
-    output_unsafe = runner.invoke(cli, [
-        "verify", "--case", str(paths["case"]), "--audit", str(paths["audit"]),
-        "--claims", str(paths["claims"]), "--out", str(paths["case"]),
-    ])
+    output_unsafe = runner.invoke(
+        cli,
+        [
+            "verify",
+            "--case",
+            str(paths["case"]),
+            "--audit",
+            str(paths["audit"]),
+            "--claims",
+            str(paths["claims"]),
+            "--out",
+            str(paths["case"]),
+        ],
+    )
     assert output_unsafe.exit_code == 5
-    provider = runner.invoke(cli, [
-        "verify", "--case", str(paths["case"]), "--audit", str(paths["audit"]),
-        "--claims", str(paths["claims"]), "--provider", "openai-compatible",
-        "--base-url", "https://key@api.example.invalid", "--model-name", "x",
-        "--out", str(tmp_path / "provider.json"),
-    ])
+    provider = runner.invoke(
+        cli,
+        [
+            "verify",
+            "--case",
+            str(paths["case"]),
+            "--audit",
+            str(paths["audit"]),
+            "--claims",
+            str(paths["claims"]),
+            "--provider",
+            "openai-compatible",
+            "--base-url",
+            "https://key@api.example.invalid",
+            "--model-name",
+            "x",
+            "--out",
+            str(tmp_path / "provider.json"),
+        ],
+    )
     assert provider.exit_code == 4
+
+
+def test_claim_input_cannot_be_output_or_parent_symlinked(tmp_path: Path) -> None:
+    paths = build_tiny_case(tmp_path / "case")
+    original = paths["claims"].read_bytes()
+    for target in [paths["claims"], tmp_path / "claims-hardlink.json"]:
+        if target != paths["claims"]:
+            target.hardlink_to(paths["claims"])
+        with pytest.raises(VeridirError) as exc:
+            atomic_report(target, b"replacement", [paths["claims"]])
+        assert exc.value.code == "OUTPUT_UNSAFE"
+    linked_parent = tmp_path / "linked-parent"
+    linked_parent.symlink_to(paths["case"].parent, target_is_directory=True)
+    with pytest.raises(VeridirError, match="OUTPUT_UNSAFE"):
+        atomic_report(linked_parent / "report.json", b"no", [paths["case"]])
+    assert paths["claims"].read_bytes() == original
+
+
+def test_coverage_tracks_missing_and_failed_actual_sources(tmp_path: Path) -> None:
+    paths = build_tiny_case(tmp_path / "case")
+    manifest_data = json.loads(paths["manifest"].read_text())
+    manifest_data["required_sources"].append({"source_id": 404, "host_scope": "missing-host"})
+    manifest_data["hosts"].append("missing-host")
+    paths["manifest"].write_text(json.dumps(manifest_data))
+    status = verify_case(
+        case_db=paths["case"],
+        audit_jsonl=paths["audit"],
+        out=tmp_path / "partial.json",
+        provider="manual",
+        claims=paths["claims"],
+        manifest=paths["manifest"],
+    )
+    report = json.loads((tmp_path / "partial.json").read_text())
+    assert status == 1
+    assert report["run_status"] == "degraded"
+    assert report["coverage"]["state"] == "unknown"
+    assert report["coverage"]["missing_sources"] == [404]
+    assert report["coverage"]["failed_sources"] == []
 
 
 def test_disallowed_output_does_not_change_input(tmp_path: Path) -> None:

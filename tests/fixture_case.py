@@ -24,8 +24,16 @@ def build_tiny_case(directory: Path) -> dict[str, Path]:
     call = {
         "type": "tool_call",
         "tool_call_id": "tc_positive",
-        "tool_name": "extract_processes",
-        "params": {"source_id": 1, "start": "2026-01-01T00:00:00Z", "end": "2026-01-02T00:00:00Z"},
+        "tool_name": "search",
+        "params": {
+            "source": "same-alias.log",
+            "evidence_path": "/evidence/host-1/alias.log",
+            "query": "example.exe",
+            "regex": False,
+            "max_results": 500,
+            "t_start": "2026-01-01T00:00:00Z",
+            "t_end": "2026-01-02T00:00:00Z",
+        },
         "output_hash": "untrusted-output-hash",
         "timestamp": "2026-01-01T00:00:00Z",
         "duration_ms": 1,
@@ -34,7 +42,13 @@ def build_tiny_case(directory: Path) -> dict[str, Path]:
     }
     source_call = dict(call) | {
         "tool_call_id": "tc_source",
-        "tool_name": "parse_windows",
+        "tool_name": "get_raw_output",
+        "params": {
+            "source_name": "same-alias.log",
+            "evidence_path": "/evidence/host-1/alias.log",
+            "after_id": 0,
+            "limit": 500,
+        },
         "sub_calls": [],
     }
     ingestion = {
@@ -70,8 +84,8 @@ def build_tiny_case(directory: Path) -> dict[str, Path]:
             "predicate": "association",
             "object": {"kind": "host", "id": "host-1", "host_scope": "host-1"},
             "relationship_evidence": "manual candidate for bounded model association",
-            "evidence_refs": [locator()],
             "source": "model",
+            "evidence_refs": [locator()],
         },
         {
             "finding_id": "f1",
@@ -116,7 +130,11 @@ def build_tiny_case(directory: Path) -> dict[str, Path]:
         "questions": ["q1"],
     }
     paths["manifest"].write_text(json.dumps(manifest, indent=2) + "\n")
-    return paths
+    return {
+        **paths,
+        "claims": directory / "tiny.claims.json",
+        "manifest": directory / "tiny.manifest.json",
+    }
 
 
 def tiny_bundle(directory: Path):

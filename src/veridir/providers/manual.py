@@ -21,7 +21,7 @@ class ManualProvider:
     @classmethod
     def from_path(cls, path: Path | None, case: CaseBundle) -> ManualProvider:
         if path is None:
-            raise VeridirError("CLAIMS_REQUIRED", "Manual provider requires --claims")
+            return cls([], case)
         try:
             raw = loads_value(path.read_text(encoding="utf-8"))
             batch = ClaimBatch.model_validate(raw)
@@ -32,4 +32,6 @@ class ManualProvider:
         return cls(batch.claims, case)
 
     def extract(self, case: CaseBundle) -> ProviderResult:
-        return ProviderResult(claims=self.claims, kind="manual", extracted=len(self.claims))
+        return ProviderResult(
+            claims=self.claims, kind="manual", extracted=0, candidate_total=len(self.claims)
+        )

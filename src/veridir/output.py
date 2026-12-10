@@ -1,71 +1,118 @@
+import contextlib
 import os
-import tempfile
+import secrets
+import stat
 from pathlib import Path
 
 from veridir.errors import VeridirError
 
 
+def _identity(info: os.stat_result) -> tuple[int, int]:
+    return info.st_dev, info.st_ino
+
+
+def _open_chain(directory: Path) -> tuple[int, list[tuple[int, int]]]:
+    """Resolve only lexical dots; never accept a symlinked parent component."""
+    fd = os.open("/", os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    identities: list[tuple[int, int]] = []
+    try:
+        for component in Path(os.path.abspath(directory)).parts[1:]:
+            next_fd = os.open(component, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=fd)
+            identities.append(_identity(os.fstat(next_fd)))
+            os.close(fd)
+            fd = next_fd
+        return fd, identities
+    except OSError as exc:
+        os.close(fd)
+        raise VeridirError("OUTPUT_UNSAFE", "Output parent includes an unsafe link") from exc
+
+
+def _validate(
+    out: Path,
+    protected_inputs: list[Path],
+    evidence_roots: list[Path] | None,
+) -> tuple[int, str]:
+    target = Path(os.path.abspath(out))
+    protected: list[tuple[int, int]] = []
+    for path in protected_inputs:
+        try:
+            info = path.stat()
+        except OSError as exc:
+            raise VeridirError("OUTPUT_UNSAFE", "Protected input cannot be inspected") from exc
+        if not stat.S_ISREG(info.st_mode):
+            raise VeridirError("OUTPUT_UNSAFE", "Protected inputs must be regular files")
+        protected.append(_identity(info))
+    root_ids: list[tuple[int, int]] = []
+    for item in evidence_roots or []:
+        try:
+            fd, _ = _open_chain(Path(os.path.abspath(item)))
+            root_ids.append(_identity(os.fstat(fd)))
+            os.close(fd)
+        except OSError as exc:
+            raise VeridirError("OUTPUT_UNSAFE", "Evidence root cannot be inspected") from exc
+    directory = target.parent
+    try:
+        directory.mkdir(parents=True, exist_ok=True)
+        fd, identities = _open_chain(directory)
+    except OSError as exc:
+        raise VeridirError("OUTPUT_UNSAFE", "Output parent cannot be inspected") from exc
+    if any(root in identities for root in root_ids):
+        os.close(fd)
+        raise VeridirError("OUTPUT_UNSAFE", "Report cannot be written inside a real evidence root")
+    try:
+        info = os.stat(target.name, dir_fd=fd, follow_symlinks=False)
+    except FileNotFoundError:
+        return fd, target.name
+    except OSError as exc:
+        os.close(fd)
+        raise VeridirError("OUTPUT_UNSAFE", "Output path is not a regular file") from exc
+    if not stat.S_ISREG(info.st_mode) or _identity(info) in protected:
+        os.close(fd)
+        raise VeridirError("OUTPUT_UNSAFE", "Report output collides with a protected input")
+    return fd, target.name
+
+
 def safe_output_target(
     out: Path, protected_inputs: list[Path], evidence_roots: list[Path] | None = None
 ) -> None:
-    try:
-        target = out.resolve()
-        target.parent.mkdir(parents=True, exist_ok=True)
-        directory = target.parent.resolve(strict=True)
-        if not directory.is_dir():
-            raise VeridirError("OUTPUT_UNSAFE", "Output parent is not a directory")
-        protected = [path.resolve(strict=True) for path in protected_inputs]
-        roots = {root.resolve(strict=True) for root in evidence_roots or []}
-        if any(directory == root or root in directory.parents for root in roots):
-            raise VeridirError(
-                "OUTPUT_UNSAFE", "Report cannot be written inside a real evidence root"
-            )
-        for path in protected:
-            if target == path or (out.exists() and os.path.samefile(out, path)):
-                raise VeridirError(
-                    "OUTPUT_UNSAFE", "Report output must not alias an input artifact"
-                )
-    except FileNotFoundError as exc:
-        raise VeridirError("OUTPUT_UNSAFE", "Protected input no longer exists") from exc
-    except OSError as exc:
-        raise VeridirError("OUTPUT_UNSAFE", "Output path cannot be safely inspected") from exc
+    fd, _ = _validate(out, protected_inputs, evidence_roots)
+    os.close(fd)
 
 
 def atomic_report(
     out: Path, data: bytes, protected_inputs: list[Path], evidence_roots: list[Path] | None = None
 ) -> None:
-    safe_output_target(out, protected_inputs, evidence_roots)
-    target = out.resolve()
+    fd, filename = _validate(out, protected_inputs, evidence_roots)
     temporary: str | None = None
     try:
-        descriptor, temporary = tempfile.mkstemp(prefix=f".{target.name}.", dir=target.parent)
-        os.fchmod(descriptor, 0o600)
+        temporary = f".{filename}.{secrets.token_hex(12)}.tmp"
+        descriptor = os.open(
+            temporary,
+            os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW,
+            0o600,
+            dir_fd=fd,
+        )
         with os.fdopen(descriptor, "wb") as stream:
             stream.write(data)
             stream.flush()
             os.fsync(stream.fileno())
-        # Repeat identity checks at the point of risk: target races cannot overwrite an input.
+        protected: list[tuple[int, int]] = []
         for path in protected_inputs:
-            if os.path.samefile(temporary, path) or (
-                target.exists() and os.path.samefile(target, path)
-            ):
-                raise VeridirError("OUTPUT_UNSAFE", "Output collides with protected input")
-        os.replace(temporary, target)
+            info = path.stat()
+            protected.append(_identity(info))
+        with contextlib.suppress(FileNotFoundError):
+            destination = os.stat(filename, dir_fd=fd, follow_symlinks=False)
+            if not stat.S_ISREG(destination.st_mode) or _identity(destination) in protected:
+                raise VeridirError("OUTPUT_UNSAFE", "Output path changed to an unsafe artifact")
+        os.replace(temporary, filename, src_dir_fd=fd, dst_dir_fd=fd)
         temporary = None
-        directory = os.open(target.parent, os.O_RDONLY | os.O_DIRECTORY)
-        try:
-            os.fsync(directory)
-        finally:
-            os.close(directory)
+        os.fsync(fd)
     except VeridirError:
         raise
     except OSError as exc:
-        raise VeridirError(
-            "OUTPUT_UNWRITABLE", "Report output cannot be written atomically"
-        ) from exc
+        raise VeridirError("OUTPUT_UNWRITABLE", "Report output cannot be written safely") from exc
     finally:
         if temporary is not None:
-            try:
-                os.unlink(temporary)
-            except FileNotFoundError:
-                pass
+            with contextlib.suppress(FileNotFoundError):
+                os.unlink(temporary, dir_fd=fd)
+        os.close(fd)

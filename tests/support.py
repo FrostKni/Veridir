@@ -5,6 +5,7 @@ from pathlib import Path
 
 
 def database(path: Path, *, window_count: int = 2, host_ids: int = 2) -> Path:
+    path.unlink(missing_ok=True)
     con = sqlite3.connect(path)
     con.executescript(
         """
@@ -79,8 +80,13 @@ def audit(path: Path, text: str | None = None) -> Path:
     record = {
         "type": "tool_call",
         "tool_call_id": "tc_positive",
-        "tool_name": "extract_processes",
-        "params": {"source_id": 1},
+        "tool_name": "get_raw_output",
+        "params": {
+            "source_name": "same-alias.log",
+            "evidence_path": "/evidence/host-1/alias.log",
+            "after_id": 0,
+            "limit": 500,
+        },
         "output_hash": "not-a-proof",
         "timestamp": "2026-01-01T00:00:00Z",
         "duration_ms": 1,

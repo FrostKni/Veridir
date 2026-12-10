@@ -136,6 +136,72 @@ def test_strict_request_and_model_claim_is_at_most_inferred(case, loopback_only:
     assert verdict.verdict == "inferred"
     assert len(result.request_digest) == 64
     assert len(result.raw_response_digest) == 64
+    assert result.response_bytes is not None and result.response_bytes.startswith(
+        b'{"id": "response-1"'
+    )
+    import hashlib
+
+    assert result.request_digest == hashlib.sha256(result.prompt_bytes).hexdigest()
+    assert result.raw_response_digest == hashlib.sha256(result.response_bytes).hexdigest()
+
+
+@pytest.mark.parametrize("predicate", ["observed", "absence"])
+def test_direct_extract_rejects_non_association_and_new_host(
+    case, loopback_only: None, predicate: str
+) -> None:
+    altered = model_claim(predicate=predicate)
+    if predicate == "observed":
+        altered["object"] = {"kind": "host", "id": "new-host", "host_scope": "new-host"}
+    with ProviderServer(response([altered])) as server:
+        with pytest.raises(VeridirError) as exc:
+            OpenAICompatibleProvider(server.url, "fixture-model", api_key="dummy").extract(case)
+    assert exc.value.code == "provider_invalid"
+
+
+def test_empty_choices_and_refusal_are_unavailable(case, loopback_only: None) -> None:
+    choices = [
+        response([]) | {"choices": []},
+        response([])
+        | {
+            "choices": [
+                {
+                    "index": 0,
+                    "message": {"role": "assistant", "content": None, "refusal": "no"},
+                    "finish_reason": "stop",
+                }
+            ]
+        },
+    ]
+    for payload in choices:
+        with ProviderServer(payload) as server:
+            with pytest.raises(VeridirError) as exc:
+                OpenAICompatibleProvider(server.url, "fixture-model", api_key="dummy").extract(case)
+        assert exc.value.code == "provider_unavailable"
+
+
+def test_explicit_unsupported_store_is_incompatible(case, loopback_only: None) -> None:
+    with ProviderServer(
+        {"error": {"param": "store", "message": "unsupported"}}, status=400
+    ) as server:
+        with pytest.raises(VeridirError) as exc:
+            OpenAICompatibleProvider(server.url, "fixture-model", api_key="dummy").extract(case)
+    assert exc.value.code == "provider_incompatible"
+
+
+def test_candidate_total_and_nondelegated_denominator(case, loopback_only: None) -> None:
+    case.findings["f2"] = case.findings["f1"].model_copy(update={"finding_id": "f2"})
+    candidate = Claim.model_validate(model_claim())
+    with ProviderServer(response([])) as server:
+        result = OpenAICompatibleProvider(
+            server.url, "fixture-model", api_key="dummy"
+        ).extract_with_candidates(case, [candidate])
+    assert (result.extracted, result.empty, result.extraction_failed, result.candidate_total) == (
+        0,
+        1,
+        0,
+        1,
+    )
+    assert result.candidate_total < len(case.findings)
 
 
 def test_invented_host_and_duplicate_refs_rejected(case, loopback_only: None) -> None:

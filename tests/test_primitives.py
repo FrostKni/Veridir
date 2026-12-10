@@ -15,6 +15,12 @@ def test_json_rejects_nonfinite_duplicate_and_nonobject_input(text: str) -> None
         loads(text)
 
 
+@pytest.mark.parametrize("value", ["20260101T000000Z", "2026-01-01T00:00Z"])
+def test_rejects_non_extended_rfc3339(value: str) -> None:
+    with pytest.raises(VeridirError):
+        parse_rfc3339(value)
+
+
 def test_clock_requires_timezone_and_half_open_interval() -> None:
     assert parse_rfc3339("2026-01-01T01:00:00+01:00").isoformat() == "2026-01-01T00:00:00+00:00"
     with pytest.raises(VeridirError, match="timezone"):

@@ -66,6 +66,7 @@ def substitute_evidence(bundle: CaseBundle, mutation: Mutation) -> CaseBundle:
         audits={key: item.model_copy(deep=True) for key, item in bundle.audits.items()},
         ingestions=list(bundle.ingestions),
         metadata=dict(bundle.metadata),
+        registries=list(bundle.registries),
         submission_events=list(bundle.submission_events),
         questions=list(bundle.questions),
         case_db_sha256=bundle.case_db_sha256,
@@ -74,6 +75,9 @@ def substitute_evidence(bundle: CaseBundle, mutation: Mutation) -> CaseBundle:
         connection=sqlite3.connect(":memory:"),
         _frozen_windows=windows,
         consumed_windows=dict(bundle.consumed_windows),
+        audit_path=bundle.audit_path,
+        audit_stamp=bundle.audit_stamp,
+        sidecar_stamps=dict(bundle.sidecar_stamps),
         mutations=[
             {
                 "kind": mutation.kind,
@@ -92,10 +96,7 @@ def substitute_evidence(bundle: CaseBundle, mutation: Mutation) -> CaseBundle:
         old_id = mutation.previous_tool_id
         new_id = mutation.new_tool_id
         for finding in variant.findings.values():
-            finding.evidence_refs = [
-                new_id if x == old_id else x
-                for x in finding.evidence_refs
-            ]
+            finding.evidence_refs = [new_id if x == old_id else x for x in finding.evidence_refs]
         call = variant.audits.pop(old_id)
         call.tool_call_id = new_id
         variant.audits[new_id] = call

@@ -30,7 +30,7 @@ class ExtractionBatch(StrictModel):
 
 class ChatMessage(StrictModel):
     role: Literal["assistant"]
-    content: str
+    content: str | None
     refusal: str | None
 
 
@@ -86,11 +86,14 @@ def parse_completion(
 
     try:
         parsed = Completion.model_validate(loads_value(data.decode("utf-8")))
-        if parsed.model != requested_model or len(parsed.choices) != 1:
+        if parsed.model != requested_model or len(parsed.choices) > 1:
             raise ValueError("unexpected model or choice count")
-        if parsed.choices[0].finish_reason == "length":
+        if not parsed.choices or parsed.choices[0].finish_reason == "length":
             return parsed, None
-        batch = ExtractionBatch.model_validate(loads_value(parsed.choices[0].message.content))
+        content = parsed.choices[0].message.content
+        if parsed.choices[0].message.refusal or content is None:
+            return parsed, None
+        batch = ExtractionBatch.model_validate(loads_value(content))
         return parsed, batch
     except (ValidationError, VeridirError, UnicodeError, ValueError) as exc:
         raise VeridirError(

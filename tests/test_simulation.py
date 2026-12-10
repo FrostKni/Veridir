@@ -62,6 +62,43 @@ def test_wildcard_expiry_and_missing_target_are_rejected(tmp_path: Path) -> None
     bundle.close()
 
 
+def test_empty_citation_report_is_ineligible(tmp_path: Path) -> None:
+    bundle, _, _ = tiny_bundle(tmp_path / "case")
+    result = simulate_action(
+        ProposedAction.model_validate(valid_action(action="report_citations")), bundle
+    )
+    assert result.eligible is False and result.reason == "unresolved_citations"
+    bundle.close()
+
+
+def test_resolved_citations_leave_snapshot_eligible_without_execution(tmp_path: Path) -> None:
+    bundle, _, _ = tiny_bundle(tmp_path / "case")
+    from tests.support import locator
+
+    result = simulate_action(
+        ProposedAction.model_validate(
+            valid_action(action="report_citations", citations=[locator()])
+        ),
+        bundle,
+    )
+    assert result.eligible is True
+    assert result.execution_attempted is False
+    bundle.close()
+
+
+def test_stale_snapshot_blocks_eligibility(tmp_path: Path) -> None:
+    bundle, _, paths = tiny_bundle(tmp_path / "case")
+    bundle.close()
+    import sqlite3
+
+    with sqlite3.connect(paths["case"]) as con:
+        con.execute("UPDATE windows SET raw_text='tampered' WHERE window_id=1")
+    result = simulate_action(ProposedAction.model_validate(valid_action()), bundle)
+    assert result.eligible is False
+    assert result.hashes_unchanged is False
+    assert result.execution_attempted is False
+
+
 def test_unsupported_policy_fails_schema() -> None:
     from pydantic import ValidationError
 

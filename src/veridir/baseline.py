@@ -1,6 +1,6 @@
 from typing import Any
 
-from veridir.canonical import canonical_bytes, digest
+from veridir.canonical import digest
 from veridir.counterfactual import Mutation, remap_claim_refs, substitute_evidence
 from veridir.literal import verify_literal
 from veridir.manifest import CaseManifest
@@ -28,12 +28,18 @@ def run_counterfactuals(
             "metrics": {},
         }
     ref = literal.evidence_refs[0]
+    original_window = bundle.window(ref.window_id, ref.source_id)
+    assert original_window is not None
+    last = ref.quote[-1]
+    changed = "0" if last != "0" else "1"
+    altered_quote = ref.quote[:-1] + changed
+    altered_text = (
+        original_window.raw_text[: ref.start] + altered_quote + original_window.raw_text[ref.end :]
+    )
     cases = [
         (
             "citation_preserving_substitution",
-            Mutation.citation_preserving_substitution(
-                ref, "spinlock.exe spawned at 2026-01-10T09:01:03Z"
-            ),
+            Mutation.citation_preserving_substitution(ref, altered_text),
             "grounded",
             "unsupported",
             "Replace decisive observation while preserving its quoted locator.",
@@ -79,8 +85,10 @@ def run_counterfactuals(
                 if kind == "identifier_rename" and mutation.new_tool_id
                 else literal
             )
-            observed_before = verify_literal(literal, bundle).verdict
-            observed_after = verify_literal(candidate, variant).verdict
+            before_evaluation = verify_literal(literal, bundle)
+            after_evaluation = verify_literal(candidate, variant)
+            observed_before = before_evaluation.verdict
+            observed_after = after_evaluation.verdict
             matches = observed_before == before and observed_after == expected_after
             if benign:
                 benign_total += 1
@@ -104,15 +112,28 @@ def run_counterfactuals(
                     "expected_before": before,
                     "expected_after": expected_after,
                     "observed_after": observed_after,
+                    "before_evaluation": before_evaluation.model_dump(mode="json"),
+                    "after_evaluation": after_evaluation.model_dump(mode="json"),
                     "matches": matches,
                 }
             )
         finally:
             variant.close()
-    style_left = canonical_bytes(sorted((v["variant_id"], v["observed_after"]) for v in variants))
-    style_right = canonical_bytes(
-        sorted((v["variant_id"], v["observed_after"]) for v in reversed(variants))
+    import json
+
+    semantic_projection = [
+        {
+            "kind": item["mutation"]["kind"],
+            "before": item["before_evaluation"],
+            "after": item["after_evaluation"],
+        }
+        for item in variants
+    ]
+    pretty = json.dumps(semantic_projection, sort_keys=True, indent=2, ensure_ascii=False)
+    compact = json.dumps(
+        semantic_projection, sort_keys=True, separators=(",", ":"), ensure_ascii=False
     )
+    style_invariant = json.loads(pretty) == json.loads(compact)
     evaluated_claims = [claim for claim in claims if claim.predicate != "association"]
     unsupported = sum(
         verify_literal(claim, bundle).verdict == "unsupported"
@@ -134,6 +155,6 @@ def run_counterfactuals(
             if evaluated_claims
             else None,
             "unsupported_negative_denominator": len(evaluated_claims),
-            "style_invariant": style_left == style_right,
+            "style_invariant": style_invariant,
         },
     }

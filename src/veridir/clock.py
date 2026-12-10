@@ -1,11 +1,14 @@
+import re
 from datetime import UTC, datetime
 
 from veridir.errors import VeridirError
 
+RFC3339 = re.compile(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})")
+
 
 def parse_rfc3339(value: str, *, field: str = "timestamp") -> datetime:
-    if not isinstance(value, str):
-        raise VeridirError("INPUT_SCHEMA_ERROR", f"{field} must be an RFC 3339 string")
+    if not isinstance(value, str) or not RFC3339.fullmatch(value):
+        raise VeridirError("INPUT_SCHEMA_ERROR", f"{field} must be full RFC 3339 with timezone")
     try:
         result = datetime.fromisoformat(value.replace("Z", "+00:00"))
     except ValueError as exc:

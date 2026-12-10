@@ -17,8 +17,11 @@ class ProviderResult(StrictModel):
     extracted: int = 0
     empty: int = 0
     extraction_failed: int = 0
+    candidate_total: int = 0
     returned_model: str | None = None
     requested_model: str | None = None
+    prompt_bytes: bytes | None = Field(default=None, exclude=True)
+    response_bytes: bytes | None = Field(default=None, exclude=True)
 
 
 class ClaimProvider(Protocol):

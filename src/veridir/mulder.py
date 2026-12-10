@@ -1,5 +1,6 @@
 import hashlib
 import os
+import re
 import sqlite3
 import stat
 from collections.abc import Iterator
@@ -100,13 +101,15 @@ def configure_connection(conn: sqlite3.Connection) -> None:
         return int(steps > MAX_STEPS)
 
     def authorizer(
-        action: int, first: str | None, second: str | None, db: str | None, trigger: str | None
+        action: int, first: str | None, second: Any, db: str | None, trigger: str | None
     ) -> int:
+        nonlocal steps
         if configuring:
             return sqlite3.SQLITE_OK
         if action == sqlite3.SQLITE_SELECT:
+            steps = 0
             return sqlite3.SQLITE_OK
-        if action == sqlite3.SQLITE_TRANSACTION and first in {"BEGIN", "COMMIT", "ROLLBACK"}:
+        if action == sqlite3.SQLITE_TRANSACTION and first == "BEGIN":
             return sqlite3.SQLITE_OK
         if action == sqlite3.SQLITE_READ:
             permitted = (
@@ -119,8 +122,24 @@ def configure_connection(conn: sqlite3.Connection) -> None:
                 )
             )
             return sqlite3.SQLITE_OK if permitted else sqlite3.SQLITE_DENY
-        if action == sqlite3.SQLITE_PRAGMA and first in ALLOWED_PRAGMAS:
-            return sqlite3.SQLITE_OK
+        if action == sqlite3.SQLITE_PRAGMA:
+            if first == "table_info":
+                steps = 0
+                return sqlite3.SQLITE_OK
+            if second is None and first in ALLOWED_PRAGMAS:
+                steps = 0
+                return sqlite3.SQLITE_OK
+            if (
+                (first == "trusted_schema" and second == "OFF")
+                or (first == "query_only" and second == "ON")
+                or (first == "foreign_keys" and second == "ON")
+                or (first == "busy_timeout" and second == "3000")
+                or (first == "max_page_count" and second == "100000")
+                or (first == "cache_size" and second == "-20000")
+            ):
+                steps = 0
+                return sqlite3.SQLITE_OK
+            return sqlite3.SQLITE_DENY
         if (
             action == sqlite3.SQLITE_FUNCTION
             and first is None
@@ -172,6 +191,29 @@ def _fingerprint(path: Path) -> tuple[str, tuple[int, int, int, int, int]]:
 
 def stable_file_fingerprint(path: Path) -> tuple[str, tuple[int, int, int, int, int]]:
     return _fingerprint(path)
+
+
+def _sidecar_stamps(path: Path) -> dict[str, tuple[int, int, int, int, int] | None]:
+    result: dict[str, tuple[int, int, int, int, int] | None] = {}
+    for suffix in ("-wal", "-shm"):
+        item = Path(str(path) + suffix)
+        try:
+            info = item.stat()
+        except FileNotFoundError:
+            result[item.name] = None
+        except OSError as exc:
+            raise VeridirError("INPUT_UNREADABLE", "Cannot inspect SQLite sidecar state") from exc
+        else:
+            if not stat.S_ISREG(info.st_mode):
+                raise VeridirError("INPUT_UNREADABLE", "SQLite sidecars must be regular files")
+            result[item.name] = (
+                info.st_dev,
+                info.st_ino,
+                info.st_size,
+                info.st_mtime_ns,
+                info.st_ctime_ns,
+            )
+    return result
 
 
 def _string_list(value: Any, label: str) -> list[str]:
@@ -257,6 +299,7 @@ def _rows(
 
 
 def _check_schema(conn: sqlite3.Connection) -> None:
+
     raw = _rows(conn, "SELECT type, name, tbl_name, sql FROM sqlite_master")
     tables = {row["name"] for row in raw if row["type"] == "table"}
     for table, columns in REQUIRED_TABLES.items():
@@ -271,13 +314,20 @@ def _check_schema(conn: sqlite3.Connection) -> None:
                 "unsupported_case_schema", "Views on required tables are not supported"
             )
         if row["type"] == "trigger" and row["tbl_name"] in REQUIRED_TABLES:
-            expected = (
-                f"report_{row['tbl_name']}_" in str(row["name"])
-                and row["name"].endswith(("_insert", "_update", "_delete"))
-                and "UPDATE report_revisions SET snapshot = snapshot + 1" in str(row["sql"])
-                and "WHERE id = 1" in str(row["sql"])
+            table = str(row["tbl_name"])
+            operation = str(row["name"]).removeprefix(f"report_{table}_")
+            if operation not in {"insert", "update", "delete"}:
+                raise VeridirError("unsupported_case_schema", "Unrecognized trigger operation")
+            increment = ", findings = findings + 1" if table == "findings" else ""
+            pattern = (
+                r"CREATE TRIGGER(?: IF NOT EXISTS)? "
+                + re.escape(f"report_{table}_{operation}")
+                + rf" AFTER {operation.upper()} ON {re.escape(table)} BEGIN "
+                + rf"UPDATE report_revisions SET snapshot = snapshot \+ 1{re.escape(increment)} "
+                + r"WHERE id = 1; END;?"
             )
-            if not expected:
+            normalized = " ".join(str(row["sql"]).split())
+            if not re.fullmatch(pattern, normalized, re.IGNORECASE):
                 raise VeridirError("unsupported_case_schema", "Unrecognized required-table trigger")
     if len(conn.execute("PRAGMA database_list").fetchall()) != 1:
         raise VeridirError("unsupported_case_schema", "Attached databases are not accepted")
@@ -384,13 +434,82 @@ def _validate_refs(bundle: CaseBundle) -> None:
             seen.add(key)
 
 
-def assert_input_unchanged(bundle: CaseBundle) -> None:
+def assert_input_unchanged(bundle: CaseBundle, *, verify_bytes: bool = False) -> None:
     if bundle._frozen_windows is not None:
         return
     assert bundle.case_path is not None
-    _, stamp = _fingerprint(bundle.case_path)
-    if stamp != bundle._snapshot:
-        raise VeridirError("INPUT_CHANGED", "Case changed during snapshot consumption")
+    case_path = bundle.case_path
+    for path, expected in (
+        (case_path, bundle._snapshot),
+        (bundle.audit_path, bundle.audit_stamp),
+    ):
+        if path is not None:
+            try:
+                incoming_hash, stamp = _fingerprint(path)
+            except (FileNotFoundError, OSError) as exc:
+                raise VeridirError(
+                    "INPUT_CHANGED", "Case input disappeared during verification"
+                ) from exc
+            if expected != stamp:
+                raise VeridirError("INPUT_CHANGED", "Case input changed during verification")
+            if verify_bytes:
+                expected_hash = bundle.case_db_sha256 if path == case_path else bundle.audit_sha256
+                if incoming_hash != expected_hash:
+                    raise VeridirError(
+                        "INPUT_CHANGED", "Case input bytes changed during verification"
+                    )
+    if _sidecar_stamps(case_path) != bundle.sidecar_stamps:
+        raise VeridirError("INPUT_CHANGED", "SQLite sidecars changed during verification")
+
+
+PAGE_KEYS = {
+    "case_metadata": "case_id",
+    "sources": "source_id",
+    "findings": "finding_id",
+    "investigation_questions": "question_id",
+    "evidence_registry": "id",
+}
+MAX_SCALAR_ROWS = 100_000
+
+
+def scalar_rows(
+    conn: sqlite3.Connection, table: str, sizes: dict[str, list[int]]
+) -> list[dict[str, Any]]:
+    last: Any = "" if table not in {"sources", "evidence_registry"} else -1
+    pages: list[int] = []
+    result: list[dict[str, Any]] = []
+    key = PAGE_KEYS[table]
+    while True:
+        try:
+            rows = conn.execute(
+                f'SELECT * FROM "{table}" WHERE "{key}" > ? ORDER BY "{key}" LIMIT ?',
+                (last, PAGE_SIZE),
+            ).fetchmany(PAGE_SIZE)
+        except sqlite3.DatabaseError as exc:
+            raise VeridirError("unsupported_case_schema", f"Cannot page {table}") from exc
+        if not rows:
+            break
+        pages.append(len(rows))
+        result.extend(dict(row) for row in rows)
+        if len(result) > MAX_SCALAR_ROWS:
+            raise VeridirError("INPUT_LIMIT_EXCEEDED", f"{table} exceeds scalar-row bound")
+        new_last = rows[-1][key]
+        if new_last == last:
+            raise VeridirError("INPUT_SCHEMA_ERROR", f"{table} cursor failed to advance")
+        last = new_last
+    sizes[table] = pages
+    return result
+
+
+def close_snapshot_connection(conn: sqlite3.Connection) -> None:
+    try:
+        conn.set_authorizer(None)
+        conn.rollback()
+    except sqlite3.ProgrammingError as exc:
+        if str(exc) != "Cannot operate on a closed database.":
+            raise
+    finally:
+        conn.close()
 
 
 def load_case(
@@ -408,6 +527,7 @@ def load_case(
     except FileNotFoundError as exc:
         raise VeridirError("CASE_NOT_FOUND", "Case database not found") from exc
     case_hash, stamp = _fingerprint(path)
+    audit_stamp = _fingerprint(audit_jsonl)[1]
     try:
         conn = sqlite3.connect(
             path.as_uri().replace("?", "%3f").replace("#", "%23") + "?mode=ro",
@@ -418,9 +538,10 @@ def load_case(
         raise VeridirError("CASE_UNREADABLE", "Cannot open case database read-only") from exc
     try:
         configure_connection(conn)
-        _check_schema(conn)
         conn.execute("BEGIN")
-        metadata = _rows(conn, "SELECT * FROM case_metadata")
+        _check_schema(conn)
+        page_sizes: dict[str, list[int]] = {}
+        metadata = scalar_rows(conn, "case_metadata", page_sizes)
         if len(metadata) != 1:
             raise VeridirError("INPUT_SCHEMA_ERROR", "Expected one case metadata record")
         case_id = metadata[0]["case_id"]
@@ -428,7 +549,7 @@ def load_case(
             raise VeridirError("INPUT_SCHEMA_ERROR", "Missing case identity")
         host_data: dict[str, str] = {}
         sources: dict[int, SourceRecord] = {}
-        for row in _rows(conn, "SELECT * FROM sources ORDER BY source_id"):
+        for row in scalar_rows(conn, "sources", page_sizes):
             if row["case_id"] != case_id:
                 raise VeridirError("INPUT_SCHEMA_ERROR", "Source belongs to another case")
             host_scope = host_data.get(str(row["source_id"]))
@@ -438,7 +559,7 @@ def load_case(
                 raise VeridirError("INPUT_SCHEMA_ERROR", "Duplicate source_id")
             sources[source.source_id] = source
         findings: dict[str, FindingRecord] = {}
-        for row in _rows(conn, "SELECT * FROM findings ORDER BY finding_id"):
+        for row in scalar_rows(conn, "findings", page_sizes):
             if row["case_id"] != case_id:
                 raise VeridirError("INPUT_SCHEMA_ERROR", "Finding belongs to another case")
             finding = _finding(row, [])
@@ -450,7 +571,13 @@ def load_case(
             ):
                 raise VeridirError("INPUT_SCHEMA_ERROR", "Unknown cited source name")
             findings[finding.finding_id] = finding
-        questions = _rows(conn, "SELECT * FROM investigation_questions ORDER BY question_id")
+        questions = scalar_rows(conn, "investigation_questions", page_sizes)
+        registries = scalar_rows(conn, "evidence_registry", page_sizes)
+        for registry in registries:
+            _int(registry["id"], "registry.id")
+            _int(registry["size_bytes"], "registry.size_bytes")
+            for field_name in ("file_path", "sha256", "registered_at"):
+                _text(registry[field_name], f"registry.{field_name}")
         bundle = CaseBundle(
             case_id=case_id,
             sources=sources,
@@ -458,14 +585,19 @@ def load_case(
             audits=audits,
             ingestions=ingestions,
             metadata=metadata[0],
+            registries=registries,
             submission_events=submissions,
             questions=questions,
             case_db_sha256=case_hash,
             audit_sha256=audit_hash,
             logical_case_digest="",
             connection=conn,
+            scalar_page_sizes=page_sizes,
             _snapshot=stamp,
             case_path=path,
+            audit_path=audit_jsonl.resolve(strict=True),
+            audit_stamp=audit_stamp,
+            sidecar_stamps=_sidecar_stamps(path),
         )
         bundle.logical_case_digest = digest(
             {
@@ -473,6 +605,7 @@ def load_case(
                 "sources": [item.model_dump() for item in sources.values()],
                 "findings": [item.model_dump() for item in findings.values()],
                 "questions": questions,
+                "registries": registries,
                 "audit_sha256": audit_hash,
                 "ingestions": [item.model_dump() for item in ingestions],
                 "submission_events": submissions,
@@ -487,10 +620,10 @@ def load_case(
             verify_source_files(bundle, evidence_roots or {})
         return bundle
     except (sqlite3.DatabaseError, OSError) as exc:
-        conn.close()
+        close_snapshot_connection(conn)
         raise VeridirError("unsupported_case_schema", "Case ingestion failed") from exc
     except Exception:
-        conn.close()
+        close_snapshot_connection(conn)
         raise
 
 
@@ -515,6 +648,7 @@ def iter_windows(bundle: CaseBundle, source_ids: list[int]) -> Iterator[WindowRe
             except sqlite3.DatabaseError as exc:
                 raise VeridirError("INPUT_SCHEMA_ERROR", "Cannot read stored slices") from exc
             if not rows:
+                assert_input_unchanged(bundle)
                 break
             bundle.window_page_sizes.append(len(rows))
             for row in rows:

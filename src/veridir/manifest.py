@@ -46,5 +46,4 @@ def bind_manifest(manifest: CaseManifest | None, bundle: CaseBundle) -> CaseMani
         if source is None:
             continue
         source.host_scope = item.host_scope
-        source.original_host_id = item.host_scope
     return manifest

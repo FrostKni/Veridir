@@ -17,10 +17,15 @@ def covered_case(tmp_path: Path):
     set_finding(db)
     record = json.loads(audit(tmp_path / "log.jsonl").read_text())
     record["type"] = "tool_call"
+    record["tool_name"] = "search"
     record["params"] = {
-        "source_id": 1,
-        "start": "2026-01-01T00:00:00Z",
-        "end": "2026-01-02T00:00:00Z",
+        "source": "same-alias.log",
+        "evidence_path": "/evidence/host-1/alias.log",
+        "query": "example.exe",
+        "regex": False,
+        "max_results": 50,
+        "t_start": "2026-01-01T00:00:00Z",
+        "t_end": "2026-01-02T00:00:00Z",
     }
     ingestion = {
         "type": "ingestion",
@@ -154,7 +159,28 @@ def test_stale_snapshot_prevents_complete_absence(tmp_path: Path) -> None:
 def test_partial_query_interval_prevents_absence(tmp_path: Path) -> None:
     bundle, manifest, _, _ = covered_case(tmp_path)
     for call in bundle.audits.values():
-        call.params["end"] = "2026-01-01T12:00:00Z"
+        call.params["t_end"] = "2026-01-01T12:00:00Z"
+    result = evaluate_absence(absence(), bundle, manifest)
+    assert result.verdict == "unknown"
+    assert "query_interval_gap" in result.reasons
+
+
+def test_mixed_query_intervals_prevent_absence(tmp_path: Path) -> None:
+    bundle, manifest, _, _ = covered_case(tmp_path)
+    first = next(iter(bundle.audits.values()))
+    first.params["t_end"] = "2026-01-01T12:00:00Z"
+
+    second = first.model_copy(
+        update={
+            "tool_call_id": "second-query",
+            "params": {
+                "source_id": 1,
+                "t_start": "2026-01-01T12:00:00Z",
+                "t_end": "2026-01-02T00:00:00Z",
+            },
+        }
+    )
+    bundle.audits[second.tool_call_id] = second
     result = evaluate_absence(absence(), bundle, manifest)
     assert result.verdict == "unknown"
     assert "query_interval_gap" in result.reasons
@@ -167,6 +193,46 @@ def test_failed_source_query_prevents_absence(tmp_path: Path) -> None:
     result = evaluate_absence(absence(), bundle, manifest)
     assert result.verdict == "unknown"
     assert result.failed_sources == [1]
+
+
+def test_unrelated_tools_and_unambiguous_ingestions_are_required(tmp_path: Path) -> None:
+    bundles = []
+    for variant in range(4):
+        path = tmp_path / f"v{variant}"
+        path.mkdir()
+        bundle, manifest, _, _ = covered_case(path)
+        call = next(iter(bundle.audits.values()))
+        if variant == 0:
+            call.tool_name = "query_registry_value"
+        elif variant == 1:
+            bundle.ingestions[0].window_count = 1
+        elif variant == 2:
+            bundle.ingestions.append(bundle.ingestions[0])
+        else:
+            call.params["max_results"] = 2
+            bundle.ingestions[0].window_count = 501
+        result = evaluate_absence(absence(), bundle, manifest)
+        assert result.verdict == "unknown", variant
+        bundles.append(bundle)
+    for bundle in bundles:
+        bundle.close()
+
+
+def test_missing_coverage_wins_over_matching_literal(tmp_path: Path) -> None:
+    bundle, manifest, _, _ = covered_case(tmp_path)
+    result = evaluate_absence(
+        absence(
+            absence_query={
+                "value": "spinlock.exe",
+                "source_ids": [1],
+                "start": "2026-01-01T00:00:00Z",
+                "end": "2026-01-02T00:00:00Z",
+            }
+        ),
+        bundle,
+        None,
+    )
+    assert result.verdict == "unknown"
 
 
 def test_manifest_malformed_rejected(tmp_path: Path) -> None:
