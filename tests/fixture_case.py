@@ -1,3 +1,4 @@
+import hashlib
 import json
 import sqlite3
 from pathlib import Path
@@ -128,6 +129,8 @@ def build_tiny_case(directory: Path) -> dict[str, Path]:
         "hosts": ["host-1"],
         "collection_scope": {"description": "Frozen synthetic case, not operational evidence"},
         "questions": ["q1"],
+        "case_db_sha256": hashlib.sha256(paths["case"].read_bytes()).hexdigest(),
+        "audit_sha256": hashlib.sha256(paths["audit"].read_bytes()).hexdigest(),
     }
     paths["manifest"].write_text(json.dumps(manifest, indent=2) + "\n")
     return {

@@ -164,6 +164,19 @@ def configure_connection(conn: sqlite3.Connection) -> None:
         configuring = False
 
 
+def _execute(
+    conn: sqlite3.Connection, sql: str, parameters: tuple[Any, ...] = ()
+) -> sqlite3.Cursor:
+    try:
+        return conn.execute(sql, parameters)
+    except sqlite3.OperationalError as exc:
+        if str(exc) == "interrupted":
+            raise VeridirError(
+                "QUERY_LIMIT_EXCEEDED", "SQLite statement VM budget exceeded"
+            ) from exc
+        raise
+
+
 def _fingerprint(path: Path) -> tuple[str, tuple[int, int, int, int, int]]:
     try:
         with path.open("rb") as stream:
@@ -311,7 +324,7 @@ def _rows(
     conn: sqlite3.Connection, sql: str, parameters: tuple[Any, ...] = ()
 ) -> list[dict[str, Any]]:
     try:
-        return [dict(row) for row in conn.execute(sql, parameters)]
+        return [dict(row) for row in _execute(conn, sql, parameters)]
     except sqlite3.DatabaseError as exc:
         raise VeridirError("unsupported_case_schema", "Cannot read supported case schema") from exc
 
@@ -499,7 +512,8 @@ def scalar_rows(
     key = PAGE_KEYS[table]
     while True:
         try:
-            rows = conn.execute(
+            rows = _execute(
+                conn,
                 f'SELECT * FROM "{table}" WHERE "{key}" > ? ORDER BY "{key}" LIMIT ?',
                 (last, PAGE_SIZE),
             ).fetchmany(PAGE_SIZE)
@@ -658,7 +672,8 @@ def iter_windows(bundle: CaseBundle, source_ids: list[int]) -> Iterator[WindowRe
         while True:
             assert_input_unchanged(bundle)
             try:
-                rows = bundle.connection.execute(
+                rows = _execute(
+                    bundle.connection,
                     "SELECT window_id, source_id, line_start, line_end, event_time, raw_text "
                     "FROM windows WHERE window_id > ? AND source_id = ? ORDER BY window_id LIMIT ?",
                     (last, source_id, PAGE_SIZE),

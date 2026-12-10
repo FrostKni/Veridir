@@ -10,7 +10,7 @@ from veridir.models import Entity, EvidenceRef, StrictModel
 
 class ExtractionClaim(StrictModel):
     claim_id: str
-    finding_id: str | None
+    finding_id: str
     text: str
     subject: Entity
     predicate: Literal["association"]

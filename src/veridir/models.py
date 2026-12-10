@@ -207,10 +207,11 @@ class CaseBundle:
         if self._frozen_windows is not None:
             row = self._frozen_windows.get(source_id, {}).get(window_id)
         else:
-            from veridir.mulder import assert_input_unchanged
+            from veridir.mulder import _execute, assert_input_unchanged
 
             assert_input_unchanged(self)
-            row = self.connection.execute(
+            row = _execute(
+                self.connection,
                 "SELECT window_id, source_id, line_start, line_end, event_time, raw_text "
                 "FROM windows WHERE window_id = ? AND source_id = ?",
                 (window_id, source_id),

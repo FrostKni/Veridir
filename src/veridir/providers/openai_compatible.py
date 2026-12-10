@@ -7,11 +7,20 @@ import httpx
 from veridir.canonical import canonical_bytes, digest
 from veridir.errors import VeridirError
 from veridir.models import CaseBundle, Claim
-from veridir.providers.base import ClaimBatch, ProviderResult, canonical_claims
-from veridir.providers.structured import parse_completion, secure_url
+from veridir.providers.base import ProviderResult, canonical_claims
+from veridir.providers.structured import ExtractionBatch, parse_completion, secure_url
 
 MAX_REQUEST = 200_000
 MAX_RESPONSE = 200_000
+
+
+def _bounded_body(response: httpx.Response) -> bytes:
+    body = bytearray()
+    for chunk in response.iter_bytes():
+        if len(body) + len(chunk) > MAX_RESPONSE:
+            raise VeridirError("provider_invalid", "Provider response exceeds byte limit")
+        body.extend(chunk)
+    return bytes(body)
 
 
 class OpenAICompatibleProvider:
@@ -92,7 +101,7 @@ class OpenAICompatibleProvider:
             self.candidate_ids = set(case.findings)
         if not self.api_key:
             raise VeridirError("provider_unavailable", "Provider credential is unavailable")
-        schema = ClaimBatch.model_json_schema()
+        schema = ExtractionBatch.model_json_schema()
         if contexts is None:
             # Default extraction request carries no stored prose or source paths.
             contexts = []
@@ -135,7 +144,7 @@ class OpenAICompatibleProvider:
                     if response.status_code == 400:
                         from veridir.strict_json import loads_value
 
-                        raw_error = response.read()
+                        raw_error = _bounded_body(response)
                         if len(raw_error) > MAX_RESPONSE:
                             raise VeridirError(
                                 "provider_invalid", "Provider error exceeds byte limit"
@@ -153,13 +162,7 @@ class OpenAICompatibleProvider:
                         raise VeridirError(
                             "provider_unavailable", "Provider rejected structured request"
                         )
-                    body = bytearray()
-                    for chunk in response.iter_bytes():
-                        body.extend(chunk)
-                        if len(body) > MAX_RESPONSE:
-                            raise VeridirError(
-                                "provider_invalid", "Provider response exceeds byte limit"
-                            )
+                    body = _bounded_body(response)
         except VeridirError:
             raise
         except (httpx.RequestError, OSError) as exc:
@@ -178,11 +181,7 @@ class OpenAICompatibleProvider:
             raise VeridirError("provider_unavailable", "Provider response was truncated")
         if parsed.choices[0].message.refusal:
             raise VeridirError("provider_unavailable", "Provider refused structured extraction")
-        if (
-            batch is None
-            or parsed.choices[0].message.content is None
-            or not parsed.choices[0].message.content
-        ):
+        if batch is None or parsed.choices[0].message.content is None:
             self.last_attempts = [
                 {"finding_id": identifier, "status": "extraction_failed"}
                 for identifier in self.candidate_ids
@@ -226,7 +225,7 @@ class OpenAICompatibleProvider:
             claims=claims,
             kind="openai-compatible",
             request_digest=digest(request),
-            raw_response_digest=hashlib.sha256(body).hexdigest(),
+            raw_response_digest=hashlib.sha256(bytes(body)).hexdigest(),
             extracted=len(extracted_ids),
             empty=len(denominator - extracted_ids),
             extraction_failed=0,

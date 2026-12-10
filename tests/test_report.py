@@ -80,6 +80,11 @@ def test_semantic_ids_are_stable_and_material_inputs_change_result(tmp_path: Pat
     assert left["run_id"] == right["run_id"]
     assert left["result_id"] == right["result_id"]
     assert left["input"]["logical_case_digest"] == right["input"]["logical_case_digest"]
+    first_saved = json.loads(first.read_text())
+    second_saved = json.loads(second.read_text())
+    first_saved.pop("generated_at")
+    second_saved.pop("generated_at")
+    assert first_saved == second_saved
     manifest = json.loads(paths["manifest"].read_text())
     manifest["collection_scope"]["description"] = "Materially changed collection scope"
     paths["manifest"].write_text(json.dumps(manifest))

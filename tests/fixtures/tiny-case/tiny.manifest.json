@@ -16,5 +16,7 @@
   },
   "questions": [
     "q1"
-  ]
+  ],
+  "case_db_sha256": "a772adf08831b04967aedc50a8a2408fc5a55cc225d2f6cceeb8f082b93e6042",
+  "audit_sha256": "4f05dc5aa26f746117704f693823cfaaef29d0cfc384486c1ba4f3e31a34f16f"
 }

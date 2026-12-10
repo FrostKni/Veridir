@@ -76,6 +76,24 @@ def test_sqlite_vm_limit_interrupts_then_resets() -> None:
         assert conn.execute("SELECT changes()").fetchone()[0] == 1
 
 
+def test_scalar_rows_reports_vm_budget_exhaustion() -> None:
+    import veridir.mulder as module
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(module, "MAX_STEPS", 100)
+        conn = sqlite3.connect(":memory:")
+        conn.execute("CREATE TABLE investigation_questions (question_id TEXT, text TEXT)")
+        conn.executemany(
+            "INSERT INTO investigation_questions VALUES (?, ?)",
+            [(f"q{n}", "Synthetic query") for n in range(500)],
+        )
+        module.configure_connection(conn)
+        with pytest.raises(VeridirError) as exc:
+            module.scalar_rows(conn, "investigation_questions", {})
+        assert exc.value.code == "QUERY_LIMIT_EXCEEDED"
+        assert "budget" in str(exc.value)
+
+
 def test_pragma_arguments_stay_bounded() -> None:
     conn = sqlite3.connect(":memory:")
     configure_connection(conn)

@@ -1,9 +1,11 @@
 from pathlib import Path
 
 from tests.fixture_case import tiny_bundle
+from tests.support import locator
 from veridir.baseline import run_counterfactuals
 from veridir.counterfactual import Mutation, remap_claim_refs, substitute_evidence
 from veridir.literal import verify_literal
+from veridir.models import Claim, EvidenceRef
 from veridir.providers.manual import ManualProvider
 
 
@@ -24,6 +26,44 @@ def test_citation_preserving_substitution_loses_grounding(tmp_path: Path) -> Non
     assert bundle.window(1, 1).raw_text.startswith("spinlock.exe spawned at 2026-01-10T09:01:02Z")
     bundle.close()
     variant.close()
+
+
+def test_non_spinlock_quote_substitution_changes_semantics(tmp_path: Path) -> None:
+    bundle, manifest, _ = tiny_bundle(tmp_path / "case")
+    quote = "other-event.exe started"
+    ref = EvidenceRef.model_validate(
+        {
+            **locator(),
+            "start": 0,
+            "end": len(quote),
+            "quote": quote,
+        }
+    )
+    bundle._frozen_windows = {1: {1: bundle.window(1, 1).model_copy(update={"raw_text": quote})}}
+    claim = Claim.model_validate(
+        {
+            "finding_id": "f1",
+            "text": "other observation",
+            "subject": {"kind": "process", "id": "other-event.exe", "host_scope": "host-1"},
+            "predicate": "observed",
+            "expected_observation": quote,
+            "evidence_refs": [ref],
+        }
+    ).identified()
+    assert verify_literal(claim, bundle).verdict == "grounded"
+    changed = substitute_evidence(
+        bundle, Mutation.citation_preserving_substitution(ref, quote[:-1] + "X")
+    )
+    assert verify_literal(claim, changed).verdict == "unsupported"
+    report = run_counterfactuals(bundle, [claim], manifest)
+    substitution = next(
+        item
+        for item in report["variants"]
+        if item["mutation"]["kind"] == "citation_preserving_substitution"
+    )
+    assert substitution["matches"] is True
+    bundle.close()
+    changed.close()
 
 
 def test_rename_padding_and_deletion_transitions(tmp_path: Path) -> None:

@@ -104,7 +104,7 @@ def test_missing_manifest_is_unknown(tmp_path: Path) -> None:
 def test_query_match_contradicts_absence(tmp_path: Path) -> None:
     bundle, manifest, _, _ = covered_case(tmp_path)
     call = next(iter(bundle.audits.values()))
-    call.params["queries"] = ["spinlock.exe"]
+    call.params["query"] = "spinlock.exe"
     result = evaluate_absence(
         absence(
             absence_query={
@@ -253,6 +253,29 @@ def test_missing_coverage_wins_over_matching_literal(tmp_path: Path) -> None:
         None,
     )
     assert result.verdict == "unknown"
+
+
+def test_committed_fixture_byte_change_is_unknown(tmp_path: Path) -> None:
+    import shutil
+    from pathlib import Path as CasePath
+
+    fixture_dir = CasePath("tests/fixtures/tiny-case")
+    for artifact in ["tiny.db", "tiny.audit.jsonl", "tiny.manifest.json", "tiny.claims.json"]:
+        shutil.copyfile(fixture_dir / artifact, tmp_path / artifact)
+    db = tmp_path / "tiny.db"
+    stored = bytearray(db.read_bytes())
+    stored[1000] ^= 1
+    db.write_bytes(stored)
+    from veridir.manifest import bind_manifest, load_manifest
+    from veridir.mulder import load_case
+
+    manifest = load_manifest(tmp_path / "manifest".replace("manifest", "tiny.manifest.json"))
+    bundle = load_case(db, tmp_path / "tiny.audit.jsonl")
+    manifest = bind_manifest(manifest, bundle)
+    result = evaluate_absence(absence(), bundle, manifest)
+    assert result.verdict == "unknown"
+    assert "stale_case_snapshot" in result.reasons
+    bundle.close()
 
 
 def test_manifest_malformed_rejected(tmp_path: Path) -> None:

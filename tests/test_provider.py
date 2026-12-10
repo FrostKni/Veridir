@@ -73,6 +73,7 @@ class ProviderServer:
         self.status = status
         self.delay = delay
         self.hit: dict[str, Any] = {}
+        self.response_bytes = b""
         parent = self
 
         class Handler(BaseHTTPRequestHandler):
@@ -93,6 +94,7 @@ class ProviderServer:
                     else json.dumps(parent.payload)
                 )
                 encoded = body.encode()
+                parent.response_bytes = encoded
                 self.send_response(parent.status)
                 self.send_header("Content-Type", "application/json")
                 self.send_header("Content-Length", str(len(encoded)))
@@ -129,6 +131,9 @@ def test_strict_request_and_model_claim_is_at_most_inferred(case, loopback_only:
     assert body["store"] is False
     assert body["response_format"]["type"] == "json_schema"
     assert body["response_format"]["json_schema"]["strict"] is True
+    from veridir.providers.structured import ExtractionBatch
+
+    assert body["response_format"]["json_schema"]["schema"] == ExtractionBatch.model_json_schema()
     assert "dummy" not in server.hit["body"].decode()
     assert result.requested_model == result.returned_model == "fixture-model"
     assert result.extracted == 1
@@ -136,9 +141,7 @@ def test_strict_request_and_model_claim_is_at_most_inferred(case, loopback_only:
     assert verdict.verdict == "inferred"
     assert len(result.request_digest) == 64
     assert len(result.raw_response_digest) == 64
-    assert result.response_bytes is not None and result.response_bytes.startswith(
-        b'{"id": "response-1"'
-    )
+    assert result.response_bytes == server.response_bytes
     import hashlib
 
     assert result.request_digest == hashlib.sha256(result.prompt_bytes).hexdigest()
@@ -155,6 +158,40 @@ def test_direct_extract_rejects_non_association_and_new_host(
     with ProviderServer(response([altered])) as server:
         with pytest.raises(VeridirError) as exc:
             OpenAICompatibleProvider(server.url, "fixture-model", api_key="dummy").extract(case)
+    assert exc.value.code == "provider_invalid"
+
+
+@pytest.mark.parametrize("content", ["", "null", "{}"])
+def test_empty_or_wrong_stream_content_is_invalid(case, loopback_only: None, content: str) -> None:
+    with ProviderServer(
+        response([])
+        | {
+            "choices": [
+                {
+                    "index": 0,
+                    "message": {"role": "assistant", "content": content, "refusal": None},
+                    "finish_reason": "stop",
+                }
+            ]
+        }
+    ) as server:
+        with pytest.raises(VeridirError) as exc:
+            OpenAICompatibleProvider(server.url, "fixture-model", api_key="dummy").extract(case)
+    assert exc.value.code == "provider_invalid"
+
+
+def test_oversized_http_error_body_is_bounded(case, loopback_only: None) -> None:
+    payload = json.dumps({"error": {"param": "store", "padding": "x" * 200_001}})
+    with ProviderServer(payload, status=400) as server:
+        with pytest.MonkeyPatch.context() as patch:
+            patch.setattr(
+                "httpx.Response.read",
+                lambda self: (_ for _ in ()).throw(
+                    AssertionError("HTTP error body must not use unbounded bulk read")
+                ),
+            )
+            with pytest.raises(VeridirError) as exc:
+                OpenAICompatibleProvider(server.url, "fixture-model", api_key="dummy").extract(case)
     assert exc.value.code == "provider_invalid"
 
 
