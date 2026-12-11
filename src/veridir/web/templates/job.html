@@ -1,0 +1,5 @@
+{% extends "base.html" %}
+{% block title %}Job {{ job.state }} · VERIDIR{% endblock %}
+{% block content %}<p><a href="/ui/cases">← Cases</a></p><h1>Verification job</h1><p class="identifier">Job {{ job.id }}</p><div id="job-panel">{% include "partials/job.html" %}</div><p>Only the active status panel refreshes when optional HTMX is loaded. The link always works without JavaScript.</p>{% endblock %}
+{% block context %}<section><h2>Job identity</h2><p>Run: <span class="identifier">{{ job.resource_id }}</span></p><p>Attempt: {{ job.attempt }}. State: {{ job.state }}.</p><p>A failed or cancelled job is not a clean report. An interrupted external operation is never automatically replayed.</p></section>{% endblock %}
+{% block scripts %}{% if job.state in ['queued', 'running', 'publishing', 'cancel_requested'] %}<script src="/static/vendor/htmx.min.js" defer></script>{% endif %}{% endblock %}

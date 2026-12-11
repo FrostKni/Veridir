@@ -1,0 +1,16 @@
+{% extends "base.html" %}
+{% block title %}Log in · VERIDIR{% endblock %}
+{% block content %}
+<section class="login-panel">
+  <h1>Local operator login</h1>
+  <p>Use the bootstrap token printed by the local VERIDIR process. It is not displayed here.</p>
+  {% if error %}<p class="error-message" role="alert">{{ error }}</p>{% endif %}
+  <form action="/login" method="post" aria-labelledby="login-title">
+    <h2 id="login-title">Authenticate</h2>
+    <label for="token">Operator token</label>
+    <input id="token" name="token" type="password" autocomplete="current-password" required autofocus aria-describedby="token-help">
+    <p id="token-help" class="hint">Authentication stays on this loopback service. No provider credentials are accepted.</p>
+    <button type="submit">Log in to evidence docket</button>
+  </form>
+</section>
+{% endblock %}

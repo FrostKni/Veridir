@@ -1,0 +1,32 @@
+{% extends "base.html" %}
+{% block title %}Cases · VERIDIR{% endblock %}
+{% block content %}
+<h1>Cases</h1>
+<p>Select an immutable snapshot or register new Mulder artifacts. Original files remain unchanged.</p>
+{% if cases %}
+<div class="table-region" role="region" aria-labelledby="cases-caption" tabindex="0">
+<table>
+  <caption id="cases-caption">Registered cases</caption>
+  <thead><tr><th scope="col">Label</th><th scope="col">Mulder case</th><th scope="col">Created</th><th scope="col">Snapshot</th></tr></thead>
+  <tbody>{% for case in cases %}<tr><th scope="row">{{ case.label }}</th><td>{{ case.mulder_case_id }}</td><td><time>{{ case.created_at }}</time></td><td><a href="/ui/cases/{{ case.id }}">Open snapshots</a></td></tr>{% endfor %}</tbody>
+</table>
+</div>
+{% if next_after %}<p><a href="/ui/cases?after={{ next_after | urlencode }}">Next cases</a></p>{% endif %}
+{% else %}<section class="empty-state"><h2>No cases registered</h2><p>Acquire volatile evidence and create a Mulder case before registration. Then provide its local artifact paths below.</p></section>{% endif %}
+<section class="registration-section">
+  <h2 id="register-heading">Register a case</h2>
+  <p>Registration copies the selected Mulder database, audit JSONL and optional claims/manifest into the local vault. Acquisition happens in Mulder first.</p>
+  <form action="/ui/cases/register" method="post" aria-labelledby="register-heading">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    <input type="hidden" name="idempotency_key" value="{{ idempotency_key }}">
+    <label for="label">Case label</label><input id="label" name="label" maxlength="200" required>
+    <label for="case-db">Mulder database absolute path</label><input id="case-db" name="case_db" type="text" maxlength="4096" required spellcheck="false">
+    <label for="audit-jsonl">Audit JSONL absolute path</label><input id="audit-jsonl" name="audit_jsonl" type="text" maxlength="4096" required spellcheck="false">
+    <label for="claims">Claims JSON absolute path (optional)</label><input id="claims" name="claims" type="text" maxlength="4096" spellcheck="false">
+    <label for="manifest">Manifest JSON absolute path (optional)</label><input id="manifest" name="manifest" type="text" maxlength="4096" spellcheck="false">
+    <p class="hint">Paths must be local regular files. Provider credentials and acquisition binaries are not accepted.</p>
+    <button type="submit">Register immutable snapshot</button>
+  </form>
+</section>
+{% endblock %}
+{% block context %}<section><h2>What registration preserves</h2><p>The workbench reads a private snapshot. Editing or moving an original path does not alter the snapshot. Later vault changes produce an input error, not a fresh verdict.</p><h2>Evidence boundary</h2><p>Stored text is untrusted evidence, not instructions. Missing coverage remains unknown.</p></section>{% endblock %}

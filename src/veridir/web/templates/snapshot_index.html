@@ -1,0 +1,4 @@
+{% extends "base.html" %}
+{% block title %}Case snapshots · VERIDIR{% endblock %}
+{% block content %}<p><a href="/ui/cases">← Cases</a></p><h1>Case snapshots</h1><p>Select an immutable snapshot to inspect coverage or start a manual run.</p><ol>{% for snapshot in snapshots %}<li><h2><a href="/ui/cases/{{ case_id }}/snapshots/{{ snapshot.snapshot_id }}">Snapshot registered {{ snapshot.created_at }}</a></h2><p class="identifier">{{ snapshot.snapshot_id }}</p></li>{% endfor %}</ol>{% endblock %}
+{% block context %}<section><h2>Snapshot ownership</h2><p>Each snapshot belongs to this logical case. A content digest alone never selects or authorizes another case's evidence.</p></section>{% endblock %}

@@ -49,6 +49,7 @@ class AuthService:
     def __init__(self, settings: Settings, *, workspace: Workspace | None = None) -> None:
         self.settings = settings
         self.workspace = workspace or Workspace(settings.root, operator_root=settings.operator_root)
+        self._csrf_tokens: dict[str, str] = {}
         self._closed_once = False
         self._root_hash: str | None = None
         config_path = self.workspace.root / "config.json"
@@ -215,6 +216,23 @@ class AuthService:
             )
         return session
 
+    def csrf_token(self, session: Session) -> str:
+        """Retain the opaque login token for non-JavaScript HTML rendering."""
+        self._csrf_tokens.setdefault(session.id, session.csrf_token)
+        token = self._csrf_tokens[session.id]
+        if token:
+            return token
+        token = secrets.token_urlsafe(32)
+        with self.workspace.store.transaction() as connection:
+            changed = connection.execute(
+                "UPDATE sessions SET csrf_sha256=? WHERE id=? AND revoked_at IS NULL",
+                (_sha256(token), session.id),
+            )
+            if changed.rowcount != 1:
+                raise VeridirError("AUTHENTICATION_REQUIRED", "Browser authentication required")
+        self._csrf_tokens[session.id] = token
+        return token
+
     def validate_csrf(self, session: Session, token: str) -> bool:
         supplied_hash = _sha256(token)
         with self.workspace.store.connect() as connection:
@@ -228,8 +246,7 @@ class AuthService:
         current = self.settings.clock() if now is None else now
         with self.workspace.store.transaction() as connection:
             connection.execute(
-                "UPDATE sessions SET revoked_at=? "
-                "WHERE revoked_at IS NULL AND expires_at<=?",
+                "UPDATE sessions SET revoked_at=? WHERE revoked_at IS NULL AND expires_at<=?",
                 (_timestamp(current), _timestamp(current)),
             )
 

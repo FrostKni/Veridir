@@ -1,0 +1,24 @@
+{% macro evaluation_list(run, evaluations) %}
+{% if evaluations %}
+<ol class="evaluation-list">
+  {% for entry in evaluations %}
+  {% set evaluation = entry.evaluation %}
+  <li class="evaluation" id="evaluation-{{ entry.evaluation_id }}">
+    <h3><a href="/ui/runs/{{ run.id }}/evaluations/{{ entry.evaluation_id }}">{{ entry.kind }}: {{ evaluation.claim_id }}</a></h3>
+    <p><strong class="state state-{{ evaluation.verdict or 'unknown' }}">Verdict: {{ evaluation.verdict or 'unknown' }}</strong> <span>Kind: {{ entry.kind }}. Finding: {{ entry.finding_id or 'Not recorded' }}.</span></p>
+    {% if entry.kind == 'claim' %}<p>Verifier: {{ evaluation.verifier }}.</p>{% else %}<p>Verifier: deterministic_absence. Coverage: {{ evaluation.coverage_status }}.</p>{% if evaluation.statement %}<p>Scoped statement: {{ evaluation.statement }}</p>{% endif %}{% if evaluation.scope %}<dl><dt>Literal query</dt><dd>{{ evaluation.scope.value }}</dd><dt>Sources</dt><dd>{{ evaluation.scope.source_ids | join(', ') }}</dd><dt>UTC interval</dt><dd>{{ evaluation.scope.start }} to {{ evaluation.scope.end }}</dd><dt>Case-sensitive</dt><dd>{{ evaluation.scope.case_sensitive }}</dd></dl>{% endif %}{% endif %}
+    <h4>Reasons</h4>
+    <ul>{% for reason in evaluation.reasons %}<li>{{ reason }}</li>{% else %}<li>No reason recorded.</li>{% endfor %}</ul>
+    {% if entry.kind == 'claim' and evaluation.references %}
+    <p>Citations:</p><ul>{% for reference in evaluation.references %}<li><a href="/ui/runs/{{ run.id }}/evaluations/{{ entry.evaluation_id }}?source_id={{ reference.source_id }}&amp;window_id={{ reference.window_id }}">Source {{ reference.source_id }}, window {{ reference.window_id }}</a> — lines and exact citation on evidence page.</li>{% endfor %}</ul>
+    {% else %}<p>No positive evidence citation. Absence remains limited to the recorded scope.</p>{% endif %}
+    <details><summary>Typed evaluation</summary><dl><dt>Evaluation identity</dt><dd class="identifier">{{ entry.evaluation_id }}</dd><dt>Evaluation revision</dt><dd class="identifier">{{ entry.evaluation_digest }}</dd><dt>Original-file state</dt><dd>{{ evaluation.original_file or 'not_attempted' }}</dd><dt>Slice-to-origin link</dt><dd>{{ evaluation.slice_to_origin_link or 'unverified' }}</dd></dl></details>
+  </li>
+  {% endfor %}
+</ol>
+{% else %}<p class="empty-state">No evaluations are stored for this run. Inspect coverage and degraded-state reasons.</p>{% endif %}
+{% endmacro %}
+
+{% macro run_navigator(run, evaluations) %}
+<nav aria-label="Current case and snapshots"><h2>Current snapshot</h2><p><a href="/ui/cases/{{ run.case_id }}/snapshots/{{ run.snapshot_id }}">Open case snapshot</a></p><p class="identifier">{{ run.snapshot_id }}</p><h2>Findings and evaluations</h2><ul>{% for entry in evaluations %}<li><a href="/ui/runs/{{ run.id }}/evaluations/{{ entry.evaluation_id }}">{{ entry.kind }} · {{ entry.evaluation.verdict or 'unknown' }}</a></li>{% endfor %}</ul></nav>
+{% endmacro %}

@@ -1,0 +1,34 @@
+{% extends "base.html" %}
+{% from "macros.html" import run_navigator %}
+{% block title %}Evaluation {{ entry.evaluation.verdict or 'unknown' }} · VERIDIR{% endblock %}
+{% block content %}
+<p><a href="/ui/runs/{{ run.id }}">← Stored verification run</a></p>
+<h1>{{ entry.kind }} evaluation</h1>
+<p class="identifier">{{ entry.evaluation_id }}</p>
+<p><strong class="state state-{{ entry.evaluation.verdict or 'unknown' }}">Verdict: {{ entry.evaluation.verdict or 'unknown' }}</strong>. {% if entry.kind == 'claim' %}Verifier: {{ entry.evaluation.verifier }}.{% else %}Verifier: deterministic_absence. Coverage: {{ entry.evaluation.coverage_status }}.{% endif %}</p>
+{% if entry.kind == 'absence' and entry.evaluation.scope %}<section><h2>Bounded absence scope</h2><dl><dt>Literal query</dt><dd>{{ entry.evaluation.scope.value }}</dd><dt>Sources</dt><dd>{{ entry.evaluation.scope.source_ids | join(', ') }}</dd><dt>UTC interval</dt><dd>{{ entry.evaluation.scope.start }} to {{ entry.evaluation.scope.end }}</dd><dt>Case-sensitive</dt><dd>{{ entry.evaluation.scope.case_sensitive }}</dd></dl>{% if entry.evaluation.statement %}<p>{{ entry.evaluation.statement }}</p>{% endif %}</section>{% endif %}
+{% if not run.snapshot_current %}<section class="message warning"><h2>Snapshot is stale</h2><p>{{ run.stale_reason or 'Vault changed after publication.' }}. The stored evaluation and review annotation are historical.</p></section>{% endif %}
+{% if finding %}<section><h2>Finding</h2><h3>{{ finding.title }}</h3><p>{{ finding.description }}</p><p>Severity: {{ finding.severity }}. Finding: {{ finding.finding_id }}.</p></section>{% endif %}
+<section aria-labelledby="reasons-heading"><h2 id="reasons-heading">Recorded reasons</h2><ul>{% for reason in entry.evaluation.reasons %}<li>{{ reason }}</li>{% else %}<li>No reason recorded.</li>{% endfor %}</ul></section>
+<section aria-labelledby="citations-heading"><h2 id="citations-heading">Exact citations</h2>
+{% if entry.kind == 'claim' and entry.evaluation.references %}<ul>{% for item in entry.evaluation.references %}<li><a href="/ui/runs/{{ run.id }}/evaluations/{{ entry.evaluation_id }}?source_id={{ item.source_id }}&amp;window_id={{ item.window_id }}">Source {{ item.source_id }}, window {{ item.window_id }}</a></li>{% endfor %}</ul>{% else %}<p>No positive evidence citation recorded.</p>{% endif %}</section>
+<section aria-labelledby="review-heading"><h2 id="review-heading">Review history</h2>
+{% if history %}<ol class="review-history">{% for review in history %}<li><h3>{{ review.decision }}</h3><p>By {{ review.author }} at <time>{{ review.created_at }}</time>. Revision: <span class="identifier">{{ review.evaluation_revision }}</span>.</p><p>{{ review.comment }}</p></li>{% endfor %}</ol>{% else %}<p class="empty-state">No reviews yet. A review is a human annotation, not a change to evidence or the verdict.</p>{% endif %}
+<details class="review-disclosure"><summary>Add review annotation</summary>
+<form action="/ui/runs/{{ run.id }}/evaluations/{{ entry.evaluation_id }}/reviews" method="post" aria-labelledby="add-review-heading">
+<h3 id="add-review-heading">Append review</h3>
+<p>The annotation is append-only. It cannot alter the typed verdict, stored report or evidence.</p>
+<input type="hidden" name="csrf_token" value="{{ csrf_token }}"><input type="hidden" name="idempotency_key" value="{{ idempotency_key }}"><input type="hidden" name="expected_evaluation_digest" value="{{ entry.evaluation_digest }}">
+<label for="decision">Decision</label><select id="decision" name="decision" required><option value="confirmed">Confirmed</option><option value="needs_work">Needs work</option><option value="questioned">Questioned</option></select>
+<label for="author">Author</label><input id="author" name="author" maxlength="200" value="Local analyst" required>
+<label for="comment">Comment (optional)</label><textarea id="comment" name="comment" maxlength="5000" rows="5"></textarea>
+<button type="submit">Append review annotation</button>
+</form></details>
+</section>
+{% endblock %}
+{% block context %}
+{{ run_navigator(run, evaluations) }}
+<section class="evidence-reader" aria-labelledby="evidence-heading"><h2 id="evidence-heading">Evidence reader</h2>
+{% if window and parts %}<h3>Source {{ window.source_id }}, window {{ window.window.window_id }}</h3><p><strong>Citation match</strong> is marked and underlined. Stored text is escaped.</p><pre tabindex="0" aria-label="Stored evidence with citation match"><code>{{ parts.before }}<mark>{{ parts.quote }}</mark>{{ parts.after }}</code></pre><dl><dt>Source</dt><dd>{{ window.source_name }}</dd><dt>Host scope</dt><dd>{{ window.host_scope or 'Unscoped' }}</dd><dt>Extractor</dt><dd>{{ window.extractor }}</dd><dt>Lines</dt><dd>{{ window.window.line_start }}–{{ window.window.line_end }}</dd><dt>Event time</dt><dd>{% if window.window.event_time %}<time>{{ window.window.event_time }}</time>{% else %}Not recorded{% endif %}</dd><dt>Unicode coordinates</dt><dd>{{ reference.start }}–{{ reference.end }}</dd></dl>{% else %}<p class="unavailable"><strong>Evidence unavailable.</strong> {{ unavailable }}</p><p>No quote, source or window position has been synthesized.</p>{% endif %}</section>
+{% if lineage %}<details><summary>Audit lineage</summary>{% if lineage.audits %}<ol>{% for audit in lineage.audits %}<li><strong>{{ audit.tool_name }}</strong> <span class="identifier">{{ audit.tool_call_id }}</span><p>Status: {{ audit.status or 'success' }}. Time: {{ audit.timestamp }}. Provenance: {{ audit.provenance }}. This is metadata, not independent corroboration.</p><details><summary>Tool parameters</summary><dl>{% for key, value in audit.params.items() %}<dt>{{ key }}</dt><dd>{{ value }}</dd>{% endfor %}</dl></details></li>{% endfor %}</ol>{% else %}<p>No matching audit lineage is stored.</p>{% endif %}</details>{% endif %}
+{% endblock %}

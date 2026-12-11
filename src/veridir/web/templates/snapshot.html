@@ -1,0 +1,21 @@
+{% extends "base.html" %}
+{% block title %}Case snapshot · VERIDIR{% endblock %}
+{% block content %}
+<p><a href="/ui/cases">← Cases</a></p>
+<h1>Case snapshot</h1>
+<p class="identifier">{{ snapshot_id }}</p>
+<form action="/ui/cases/{{ case_id }}/runs" method="post" aria-labelledby="verify-heading">
+  <h2 id="verify-heading">Manual verification</h2>
+  <input type="hidden" name="csrf_token" value="{{ csrf_token }}"><input type="hidden" name="idempotency_key" value="{{ idempotency_key }}"><input type="hidden" name="snapshot_id" value="{{ snapshot_id }}">
+  <p>Queue a deterministic manual run for this immutable snapshot. No provider is invoked.</p>
+  <label><input type="hidden" name="counterfactual" value="false">Provider: manual only</label>
+  <button type="submit">Start verification</button>
+</form>
+{% if run_ids %}<section><h2>Stored runs</h2><ul>{% for id in run_ids %}<li><a class="identifier" href="/ui/runs/{{ id }}">Run {{ id }}</a></li>{% endfor %}</ul></section>{% endif %}
+<section><h2 id="findings-heading">Findings</h2>
+{% if findings %}<ul class="finding-list">{% for finding in findings %}<li><h3>{{ finding.title }}</h3><p>{{ finding.description }}</p><p>Severity: {{ finding.severity }}. Confidence: {{ finding.confidence }}.</p><p class="identifier">Finding {{ finding.finding_id }}</p><details><summary>Audit lineage</summary>{% set lineage = lineages[finding.finding_id] %}{% if lineage.audits %}<ol>{% for audit in lineage.audits %}<li>{{ audit.tool_name }} <span class="identifier">{{ audit.tool_call_id }}</span> — {{ audit.status or 'success' }} at {{ audit.timestamp }}. Provenance: {{ audit.provenance }}.{% if audit.params %}<details><summary>Parameters</summary><dl>{% for key, value in audit.params.items() %}<dt>{{ key }}</dt><dd>{{ value }}</dd>{% endfor %}</dl></details>{% endif %}</li>{% endfor %}</ol>{% else %}<p>No matching audit metadata is available.</p>{% endif %}</details></li>{% endfor %}</ul>{% else %}<p>No findings are stored.</p>{% endif %}</section>
+{% endblock %}
+{% block context %}
+<nav aria-label="Current case and snapshots"><h2>Current case</h2><p><a href="/ui/cases/{{ case_id }}">Snapshots for this case</a></p><ol>{% for item in snapshots %}<li><a href="/ui/cases/{{ case_id }}/snapshots/{{ item.snapshot_id }}"{% if item.snapshot_id == snapshot_id %} aria-current="page"{% endif %}>Snapshot registered <time>{{ item.created_at }}</time></a></li>{% endfor %}</ol></nav>
+<section><h2>Coverage: {{ coverage.state }}</h2>{% if coverage.missing_sources %}<p>Required sources missing: {{ coverage.missing_sources | join(', ') }}. Whole-case absence is not available.</p>{% endif %}{% if coverage.sources %}<ul>{% for source in coverage.sources %}<li><strong>Source {{ source.source_id }}: {{ source.source_name }}</strong><p>Host: {{ source.host_scope or 'Unscoped' }}. Extractor: {{ source.extractor }}. Required: {{ source.required }}.</p><p>Stored slice: {{ source.stored_slice }}. Integrity: {{ source.integrity }}. Ingestion: {{ source.ingestion_state }}. Original file: {{ source.original_file }}.</p>{% if source.failure_reasons %}<p>Reasons: {{ source.failure_reasons | join(', ') }}.</p>{% endif %}</li>{% endfor %}</ul>{% else %}<p>No source coverage is available.</p>{% endif %}</section>
+{% endblock %}

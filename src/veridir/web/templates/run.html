@@ -1,0 +1,15 @@
+{% extends "base.html" %}
+{% from "macros.html" import evaluation_list, run_navigator %}
+{% block title %}Run {{ run.id }} · VERIDIR{% endblock %}
+{% block content %}
+<p><a href="/ui/cases/{{ run.case_id }}/snapshots/{{ run.snapshot_id }}">← Case snapshot</a></p>
+<h1>Verification run</h1>
+<p class="identifier">Run {{ run.id }}</p>
+<p><strong class="state state-{{ run.state }}">Run state: {{ run.state }}</strong>. Typed report state: {{ stored.report.run_status }}.</p>
+{% if not run.snapshot_current %}<section class="message warning"><h2>Snapshot is stale</h2><p>{{ run.stale_reason or 'The vault changed after publication.' }}. The stored report is historical, not current evidence.</p></section>{% endif %}
+<p>Generated <time>{{ stored.report.generated_at }}</time>. Report and verdicts are read from persisted bytes; this page does not recompute them.</p>
+<h2>Findings and evaluations</h2>
+{{ evaluation_list(run, evaluations) }}
+{% if next_after %}<p><a href="/ui/runs/{{ run.id }}?after={{ next_after | urlencode }}">Next evaluations</a></p>{% endif %}
+{% endblock %}
+{% block context %}{{ run_navigator(run, evaluations) }}<section><h2>Report identity</h2><dl><dt>Core request ID</dt><dd class="identifier">{{ run.request_id }}</dd><dt>Report semantic digest</dt><dd class="identifier">{{ run.report_semantic_digest }}</dd><dt>Source snapshot</dt><dd>Immutable registered copy</dd></dl><p class="hint">Annotations never change report verdicts or evidence.</p></section>{% endblock %}

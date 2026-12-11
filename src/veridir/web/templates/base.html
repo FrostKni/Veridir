@@ -1,0 +1,35 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>{% block title %}VERIDIR{% endblock %}</title>
+  <link rel="stylesheet" href="/static/app.css">
+</head>
+<body>
+<a class="skip-link" href="#content">Skip to content</a>
+<div class="docket-layout">
+  <aside class="navigation-column">
+    <a class="wordmark" href="/ui/cases">VERIDIR <span>Evidence workbench</span></a>
+    <nav aria-label="Workbench">
+      <a href="/ui/cases"{% if request.url.path == '/ui/cases' %} aria-current="page"{% endif %}>Cases</a>
+      <a href="/ui/operator"{% if request.url.path == '/ui/operator' %} aria-current="page"{% endif %}>Operator</a>
+    </nav>
+    <p class="navigation-note">Local, read-only evidence snapshots. Verdicts remain separate from analyst reviews.</p>
+    <form action="/logout" method="post" aria-label="End local session">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+      <input type="hidden" name="X-CSRF-Token" value="{{ csrf_token }}">
+      <button class="logout-button" type="submit">Log out</button>
+    </form>
+  </aside>
+  <main id="content" class="findings-column">
+    {% if error %}<section class="message error-message" role="alert"><h2>{{ error_heading or 'Request needs attention' }}</h2><p>{{ error }}</p>{% if recovery %}<p>{{ recovery }}</p>{% endif %}<p><a href="{{ request.url.path }}">Reload this page</a> or <a href="/ui/cases">return to Cases</a>.</p></section>{% endif %}
+    {% block content %}{% endblock %}
+  </main>
+  <aside class="context-column" aria-label="Evidence and case context">
+    {% block context %}{% endblock %}
+  </aside>
+</div>
+{% block scripts %}{% endblock %}
+</body>
+</html>

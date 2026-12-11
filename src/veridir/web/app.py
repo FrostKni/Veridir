@@ -4,16 +4,15 @@ import logging
 import threading
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
-from typing import Annotated
 from uuid import uuid4
 
-from fastapi import Depends, FastAPI, Request, Response
+from fastapi import FastAPI, Request, Response
 from fastapi.responses import JSONResponse
 from starlette.exceptions import HTTPException as StarletteHTTPException
 from starlette.middleware.base import BaseHTTPMiddleware, RequestResponseEndpoint
 
 from veridir import __version__
-from veridir.auth import AuthService, Session
+from veridir.auth import AuthService
 from veridir.errors import VeridirError
 from veridir.jobs import JobQueue
 from veridir.models import StrictModel
@@ -122,13 +121,35 @@ def create_app(settings: Settings) -> FastAPI:
             try:
                 if request.url.path == "/v1" or request.url.path.startswith("/v1/"):
                     api_principal(request)
+                elif (
+                    request.url.path in {"/login", "/ui/login"}
+                    and request.method == "POST"
+                    and "text/html" in request.headers.get("Accept", "")
+                ):
+                    pass
                 elif request.url.path == "/ui" or request.url.path.startswith("/ui/"):
                     ui_session(request)
+                elif (
+                    request.method == "POST"
+                    and request.url.path == "/logout"
+                    and (
+                        request.headers.get("Content-Type", "").partition(";")[0].strip().lower()
+                        == "application/x-www-form-urlencoded"
+                    )
+                ):
+                    from veridir.web.ui import prepare_auth_form
+
+                    await prepare_auth_form(request)
                 response = await call_next(request)
             except Exception as exc:
                 if isinstance(exc, (VeridirError, StarletteHTTPException)):
                     status, code, message = public_error(exc)
-                    response = error_response(request, status, code, message)
+                    if request.url.path == "/v1" or request.url.path.startswith("/v1/"):
+                        response = error_response(request, status, code, message)
+                    else:
+                        from veridir.web.ui import render_error
+
+                        response = render_error(request, status, message)
                 else:
                     logger.error(
                         "http_internal_error http_request_id=%s exception_type=%s",
@@ -154,6 +175,14 @@ def create_app(settings: Settings) -> FastAPI:
             return response
 
     app.add_middleware(CorrelationAndSecurityMiddleware)
+    from pathlib import Path
+
+    from fastapi.staticfiles import StaticFiles
+
+    from veridir.web.ui import router as ui_router
+
+    static = Path(__file__).with_name("static")
+    app.mount("/static", StaticFiles(directory=static), name="static")
     app.include_router(router)
     app.state.pagination = CursorCodec(app.state.workspace)
 
@@ -167,18 +196,8 @@ def create_app(settings: Settings) -> FastAPI:
             connection.execute("SELECT 1").fetchone()
         return Readiness(ready=True, schema_version=SCHEMA_VERSION)
 
-    @app.get("/ui/cases")
-    def case_page(session: Annotated[Session, Depends(ui_session)]) -> dict[str, str]:
-        assert session.raw_token is None
-        return {"message": "No cases registered"}
-    @app.get("/ui/operator")
-    def operator(session: Annotated[Session, Depends(ui_session)]) -> dict[str, str]:
-        assert session.raw_token is None
-        return {"operator": "local"}
 
     app.include_router(mutation_router)
     app.include_router(read_router)
-    api_routes = app.router.routes[-2:]
-    del app.router.routes[-2:]
-    app.router.routes[:0] = api_routes
+    app.include_router(ui_router)
     return app

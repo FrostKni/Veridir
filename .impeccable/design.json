@@ -1,0 +1,97 @@
+{
+  "schemaVersion": 2,
+  "generatedAt": "2026-12-11T00:00:00Z",
+  "title": "Design System: VERIDIR Evidence Docket",
+  "extensions": {
+    "colorMeta": {
+      "canvas": {
+        "role": "neutral",
+        "displayName": "Docket canvas",
+        "canonical": "#f4f6f8",
+        "tonalRamp": ["#17212b", "#35465a", "#526171", "#bcc5cf", "#dbe1e7", "#e8edf1", "#f4f6f8", "#ffffff"]
+      },
+      "unknown": {
+        "role": "state",
+        "displayName": "Unknown",
+        "canonical": "#795500",
+        "tonalRamp": ["#493500", "#634600", "#795500", "#916b00", "#ad8d28", "#cbb256", "#e4d797", "#fff3c7"]
+      },
+      "error": {
+        "role": "state",
+        "displayName": "Contradicted and error",
+        "canonical": "#8a2024",
+        "tonalRamp": ["#561014", "#74171c", "#8a2024", "#a8373c", "#bd6264", "#d49091", "#e9c0c1", "#f9e5e6"]
+      },
+      "supported": {
+        "role": "state",
+        "displayName": "Grounded and complete",
+        "canonical": "#21633d",
+        "tonalRamp": ["#133c25", "#1a512f", "#21633d", "#31764a", "#559264", "#85b291", "#b5d1bb", "#e1f0e5"]
+      },
+      "inferred": {
+        "role": "state",
+        "displayName": "Inferred",
+        "canonical": "#1d5273",
+        "tonalRamp": ["#113248", "#17445f", "#1d5273", "#316c8c", "#548aa5", "#81aec2", "#b6d1df", "#e2f0f7"]
+      }
+    },
+    "typographyMeta": {
+      "interface": {
+        "displayName": "Interface",
+        "purpose": "All navigation, forms, tables, section text and explicit verdict labels."
+      },
+      "evidence": {
+        "displayName": "Evidence",
+        "purpose": "Exact stored evidence and stable identifiers only; whitespace preserved."
+      }
+    },
+    "shadows": [],
+    "motion": [],
+    "breakpoints": [
+      {"name": "tablet", "value": "900px"},
+      {"name": "phone", "value": "640px"}
+    ]
+  },
+  "components": [
+    {
+      "name": "Verdict Badge",
+      "kind": "chip",
+      "refersTo": "badge",
+      "description": "Exact evaluation state, always visibly labeled rather than color-only verified.",
+      "html": "<span class=\"ds-badge-unknown\">Unknown</span>",
+      "css": ".ds-badge-unknown { background: #ffffff; color: #795500; border: 1px solid #bcb5a4; border-radius: 4px; padding: 4px 8px; font: 400 14px/1.45 system-ui; } .ds-badge-unknown:focus { outline: 2px solid #135da2; outline-offset: 2px; }"
+    },
+    {
+      "name": "Citation Evidence Reader",
+      "kind": "custom",
+      "refersTo": "evidence-reader",
+      "description": "Exact quoted source window and coordinates with visible citation-match label; markup escaped before output.",
+      "html": "<section class=\"ds-evidence\" aria-labelledby=\"ds-evidence-title\"><h2 id=\"ds-evidence-title\">Source 1, window 1</h2><pre><code><mark>Exact quoted evidence.</mark></code></pre><small>Citation match, lines 1–1. Source and audit context stay adjacent.</small></section>",
+      "css": ".ds-evidence { max-inline-size: 100%; color: #17212b; font: 400 14px/1.45 system-ui; } .ds-evidence pre { overflow-x: auto; max-width: 100%; background: #ffffff; border: 1px solid #bcc5cf; border-radius: 4px; padding: 16px; font: 400 13px/1.6 ui-monospace, SFMono-Regular, Consolas, 'Liberation Mono', monospace; white-space: pre-wrap; overflow-wrap: anywhere; } .ds-evidence mark, .ds-evidence match { background: #fff3c7; color: #493500; text-decoration: underline; text-underline-offset: 2px; } .ds-evidence :focus-visible { outline: 2px solid #135da2; outline-offset: 2px; }"
+    },
+    {
+      "name": "Review Dialog",
+      "kind": "input",
+      "refersTo": "review-dialog",
+      "description": "Native modal for append-only review annotation, safe initial focus and Escape returning to the invoker.",
+      "html": "<dialog id=\"ds-review\" aria-labelledby=\"ds-review-title\" closedby=\"closerequest\"><h1 id=\"ds-review-title\">Add review annotation</h1><form method=\"post\"><label for=\"ds-comment\">Comment</label><textarea id=\"ds-comment\" name=\"comment\" maxlength=\"5000\"></textarea><button type=\"submit\">Save annotation</button><button type=\"button\" command=\"close\">Cancel</button></form></dialog>",
+      "css": ".ds-review { color: #17212b; background: #ffffff; border: 1px solid #bcc5cf; border-radius: 4px; padding: 16px; font: 400 14px/1.45 system-ui; } .ds-review :focus-visible { outline: 2px solid #135da2; outline-offset: 2px; } dialog:modal, dialog::backdrop { overscroll-behavior: contain; }"
+    },
+    {
+      "name": "Case Navigation",
+      "kind": "nav",
+      "refersTo": "case-navigation",
+      "description": "Local navigation bound to a snapshot or run navigator; no external destinations.",
+      "html": "<nav aria-label=\"Evidence workbench\" class=\"ds-nav\"><a href=\"/ui/cases\">Cases</a><a href=\"/ui/comparisons\">Comparisons</a><a href=\"/ui/schedules\">Schedules</a></nav>",
+      "css": ".ds-nav { background: #35465a; color: #ffffff; border-radius: 4px; padding: 8px; display: grid; gap: 8px; font: 400 14px/1.45 system-ui; } .ds-nav a { color: #ffffff; padding: 8px; } .ds-nav a:hover { text-decoration: underline; } .ds-nav a:focus-visible { outline: 2px solid #ffffff; outline-offset: 2px; }"
+    }
+  ],
+  "narrative": {
+    "northStar": "The complete evidence docket",
+    "overview": "Every typed verdict points to an exact stored quote, source identity and audit context. Unknown, unavailable, degraded and model-inferred facts remain visibly different in text, not only color.",
+    "keyCharacteristics": ["Three content-oriented columns: navigation, findings/evaluations, evidence/context.", "Thin separators, consistent compact spacing and direct technical headings.", "HTML forms, links, disclosure sections and native dialogs. No promotional page, animated demonstration or chatbot.", "Exact citation location expressed by mark plus a visible Citation match label, escaped before/after quote fragments and no reconstructed fuzzy slice."],
+    "rules": [],
+    "dos": ["Do resolve citations with a real case+snapshot+source+window locator.", "Do present type, scope, integrity and review states in words.", "Do preserve full original evidence as text and escape it before display.", "Do keep the full non-JavaScript workflow operational.", "Do put focus on first invalid control or native dialog safe action with heading and Escape behavior."],
+    "donts": ["Don't summarize unknowns as success, absence globally, accuracy or precision.", "Don't add unsolicited color-coding without labels, gradients, hero sections, decorative icons, marketing statistics or animated background effects.", "Don't add inline scripts/styles, CDN links, raw HTML templating or generalized chats.", "Don't let status labels be the only difference between supported/inferred/unknown states."]
+  }
+}

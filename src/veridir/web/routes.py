@@ -49,6 +49,10 @@ async def _form_token(request: Request) -> str:
 
 @router.post("/login", response_model=LoginResponse)
 async def login(request: Request) -> Response:
+    if "text/html" in request.headers.get("Accept", ""):
+        from veridir.web.ui import login_submit
+
+        return await login_submit(request)
     origin = request.headers.get("Origin")
     settings = request.app.state.settings
     host = f"[{settings.host}]" if ":" in settings.host else settings.host
