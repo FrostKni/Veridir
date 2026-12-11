@@ -556,13 +556,29 @@ class JobQueue:
         epoch_ms = int((now or datetime.now(UTC)).timestamp() * 1000)
         with self.workspace.store.connect() as connection:
             rows = connection.execute(
-                "SELECT * FROM jobs WHERE state IN ('publishing','running') "
+                "SELECT jobs.* FROM jobs WHERE state IN ('publishing','running') "
                 "OR (state='interrupted' AND lease_until IS NOT NULL) "
+                "OR (kind='verify' AND state IN ('complete','degraded') AND EXISTS ("
+                "SELECT 1 FROM proposals WHERE proposals.id=jobs.input_json->>'candidate_id' "
+                "AND proposals.state='approved')) "
                 "ORDER BY CASE state WHEN 'publishing' THEN 0 ELSE 1 END,created_at,id"
             ).fetchall()
         jobs = [_row_job(row) for row in rows]
         recovered: list[Job] = []
         for job in jobs:
+            if job.state in {"complete", "degraded"}:
+                from veridir.agent_proposals import AgentProposalService
+                from veridir.settings import Settings
+
+                proposal_id = job.input_json.get("candidate_id")
+                if proposal_id is None:
+                    raise VeridirError("REPORT_IDENTITY_CONFLICT", "Completed candidate is unbound")
+                service = self.agent_service or AgentProposalService(
+                    self.workspace, Settings(root=self.workspace.root)
+                )
+                service._settle_completed_candidate(UUID(proposal_id), job.resource_id)
+                recovered.append(job)
+                continue
             if job.lease_until is not None and job.lease_until > epoch_ms:
                 continue
             if job.kind == "agent_proposal":

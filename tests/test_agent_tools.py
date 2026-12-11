@@ -320,6 +320,7 @@ def test_decision_and_idempotency_are_one_atomic_operation(tmp_path: Path) -> No
     )[0]
     first = service.decide(proposal_id, "approved", actor="local", key="decision-key-0001")
     replay = service.decide(proposal_id, "approved", actor="local", key="decision-key-0001")
+    assert first.state == first.decision == "approved"
     assert replay == first
     with pytest.raises(VeridirError) as changed:
         service.decide(proposal_id, "rejected", actor="local", key="decision-key-0001")
@@ -387,8 +388,8 @@ def test_candidate_commit_crash_is_settled_during_recovery(
             "evaluation_status=NULL,associated_run_id=NULL WHERE id=?",
             (str(proposal_id),),
         )
-    replay = service.verify(proposal_id, key="verify-crash-0001")
-    assert replay.id == queued.id
+    recovered = JobQueue(store).recover()
+    assert [job.id for job in recovered] == [queued.id]
     assert service.get(proposal_id).state == "grounded"
     assert len(list((store.root / "runs").glob("*/report.json"))) == 1
 

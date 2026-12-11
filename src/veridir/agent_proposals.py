@@ -533,9 +533,15 @@ class AgentProposalService:
                 )
         return ids
 
-    def _row(self, proposal_id: UUID) -> sqlite3.Row:
-        with self.workspace.store.connect() as connection:
-            row = connection.execute(
+    def _row(
+        self, proposal_id: UUID, *, connection: sqlite3.Connection | None = None
+    ) -> sqlite3.Row:
+        context = (
+            nullcontext(connection) if connection is not None else self.workspace.store.connect()
+        )
+        with context as current:
+            assert current is not None
+            row = current.execute(
                 "SELECT * FROM proposals WHERE id=?", (str(proposal_id),)
             ).fetchone()
         if row is None:
@@ -544,10 +550,16 @@ class AgentProposalService:
 
         return cast(sqlite3.Row, row)
 
-    def get(self, proposal_id: UUID) -> ProposalRecord:
-        row = self._row(proposal_id)
+    def get(
+        self, proposal_id: UUID, *, connection: sqlite3.Connection | None = None
+    ) -> ProposalRecord:
+        row = self._row(proposal_id, connection=connection)
         config = json.loads(row["config_json"])
-        with self.workspace.store.connect() as connection:
+        context = (
+            nullcontext(connection) if connection is not None else self.workspace.store.connect()
+        )
+        with context as connection:
+            assert connection is not None
             decision = connection.execute(
                 "SELECT state,actor,created_at FROM receipts WHERE payload_digest=? "
                 "AND step='proposal_decision' ORDER BY sequence DESC LIMIT 1",
@@ -610,7 +622,7 @@ class AgentProposalService:
                     " VALUES (NULL,'proposal_decision',?,?,?,?,?)",
                     (decision, actor, row["candidate_digest"], str(proposal_id), _now()),
                 )
-                result = self.get(proposal_id).model_dump(mode="json")
+                result = self.get(proposal_id, connection=connection).model_dump(mode="json")
                 claim_idempotency(
                     connection, "agent.decision", key, payload, str(proposal_id), result
                 )
@@ -642,9 +654,19 @@ class AgentProposalService:
         *,
         connection: sqlite3.Connection | None = None,
     ) -> None:
+        from veridir.analysis import read_evaluations, read_report
+        from veridir.jobs import _row_job
         from veridir.strict_json import loads_value
         from veridir.workspace import settle_candidate_report
 
+        stored = read_report(self.workspace, run_id)
+        matching = [
+            item
+            for item in read_evaluations(self.workspace, run_id, stored)
+            if item.kind == "claim"
+        ]
+        if len(matching) != 1:
+            raise VeridirError("REPORT_IDENTITY_CONFLICT", "Candidate evaluation is not unique")
         transaction = (
             nullcontext(connection)
             if connection is not None
@@ -652,18 +674,20 @@ class AgentProposalService:
         )
         with transaction as current:
             assert current is not None
-            run = current.execute("SELECT * FROM runs WHERE id=?", (str(run_id),)).fetchone()
-            if run is None:
-                raise VeridirError("REPORT_IDENTITY_CONFLICT", "Candidate run is missing")
-            data = self.workspace._read(
-                self.workspace.root / "runs" / str(run_id) / "report.json",
-                limit=256 * 1024 * 1024,
-            )
-            if hashlib.sha256(data).hexdigest() != run["report_sha256"]:
-                raise VeridirError("REPORT_IDENTITY_CONFLICT", "Candidate report bytes differ")
-            claims = loads_value(data.decode()).get("claims", [])
-            if len(claims) != 1:
-                raise VeridirError("REPORT_IDENTITY_CONFLICT", "Candidate evaluation is not unique")
+            job_rows = current.execute(
+                "SELECT * FROM jobs WHERE kind='verify' AND resource_id=?", (str(run_id),)
+            ).fetchall()
+            if len(job_rows) != 1:
+                raise VeridirError("REPORT_IDENTITY_CONFLICT", "Candidate job is not unique")
+            job = _row_job(job_rows[0])
+            if (
+                job is None
+                or str(proposal_id) != job.input_json.get("candidate_id")
+                or job.state not in {"complete", "degraded"}
+                or job.state != stored.run.state
+            ):
+                raise VeridirError("REPORT_IDENTITY_CONFLICT", "Candidate job identity differs")
+            self.workspace._check_provenance(job.input_json, loads_value(stored.raw.decode()))
             proposal = current.execute(
                 "SELECT candidate_digest FROM proposals WHERE id=?", (str(proposal_id),)
             ).fetchone()
@@ -673,7 +697,7 @@ class AgentProposalService:
                 current,
                 proposal_id,
                 run_id,
-                claims[0],
+                matching[0].evaluation.model_dump(mode="json"),
                 candidate_digest=proposal["candidate_digest"],
             )
 
