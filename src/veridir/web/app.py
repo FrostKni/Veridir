@@ -155,8 +155,6 @@ def create_app(settings: Settings) -> FastAPI:
 
     app.add_middleware(CorrelationAndSecurityMiddleware)
     app.include_router(router)
-    app.include_router(read_router)
-    app.include_router(mutation_router)
     app.state.pagination = CursorCodec(app.state.workspace)
 
     @app.get("/health", response_model=Health)
@@ -173,10 +171,14 @@ def create_app(settings: Settings) -> FastAPI:
     def case_page(session: Annotated[Session, Depends(ui_session)]) -> dict[str, str]:
         assert session.raw_token is None
         return {"message": "No cases registered"}
-
     @app.get("/ui/operator")
     def operator(session: Annotated[Session, Depends(ui_session)]) -> dict[str, str]:
         assert session.raw_token is None
         return {"operator": "local"}
 
+    app.include_router(mutation_router)
+    app.include_router(read_router)
+    api_routes = app.router.routes[-2:]
+    del app.router.routes[-2:]
+    app.router.routes[:0] = api_routes
     return app
