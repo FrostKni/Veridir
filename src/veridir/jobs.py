@@ -1,7 +1,9 @@
 from __future__ import annotations
 
+import logging
 import os
 import sqlite3
+from contextlib import nullcontext
 from datetime import UTC, datetime
 from typing import Any, Protocol
 from uuid import UUID, uuid4, uuid5
@@ -13,6 +15,8 @@ from veridir.errors import VeridirError
 from veridir.models import StrictModel
 from veridir.providers.base import ClaimBatch
 from veridir.workspace import SnapshotRef, Workspace
+
+logger = logging.getLogger("veridir.worker")
 
 
 class StopEvent(Protocol):
@@ -131,6 +135,8 @@ class JobQueue:
         operation: str,
         dedupe_key: str,
         reject_active_replay: bool = False,
+        connection: sqlite3.Connection | None = None,
+        now: datetime | None = None,
     ) -> Job:
         _key(key)
         input_data = self._input(ref, counterfactual, run_id)
@@ -139,9 +145,15 @@ class JobQueue:
         request.pop("run_id")
         request_digest = digest(request)
         job_id = uuid4()
-        now = _now()
+        stamp = format_timestamp(now or datetime.now(UTC))
         try:
-            with self.workspace.store.transaction() as connection:
+            transaction = (
+                nullcontext(connection)
+                if connection is not None
+                else self.workspace.store.transaction()
+            )
+            with transaction as connection:
+                assert connection is not None
                 # Resolve scoped membership while holding the write lock.
                 self.workspace._row(ref)
                 existing = connection.execute(
@@ -198,8 +210,8 @@ class JobQueue:
                         "queued",
                         "",
                         "report.json",
-                        now,
-                        now,
+                        stamp,
+                        stamp,
                     ),
                 )
                 connection.execute(
@@ -223,17 +235,22 @@ class JobQueue:
                         None,
                         0,
                         0,
-                        now,
-                        now,
+                        stamp,
+                        stamp,
                     ),
                 )
                 connection.execute(
                     "INSERT INTO idempotency(operation,key,request_digest,resource_id,"
                     "response_json,created_at) "
                     "VALUES (?,?,?,?,?,?)",
-                    (operation, key, request_digest, str(job_id), None, now),
+                    (operation, key, request_digest, str(job_id), None, stamp),
+                )
+                return _row_job(
+                    connection.execute("SELECT * FROM jobs WHERE id=?", (str(job_id),)).fetchone()
                 )
         except sqlite3.IntegrityError:
+            if connection is not None:
+                raise
             # Concurrent idempotent enqueues resolve to the committed job.
             with self.workspace.store.connect() as connection:
                 row = connection.execute(
@@ -251,7 +268,7 @@ class JobQueue:
             ):
                 raise VeridirError("JOB_IN_PROGRESS", "Verification job is still active") from None
             return _row_job(row)
-        return self.get(job_id)
+        raise AssertionError("unreachable")
 
     def enqueue_verify(
         self,
@@ -271,6 +288,9 @@ class JobQueue:
         counterfactual: bool,
         schedule_id: UUID | str,
         scheduled_for: datetime | str,
+        *,
+        connection: sqlite3.Connection | None = None,
+        now: datetime | None = None,
     ) -> Job:
         text = (
             format_timestamp(parse_rfc3339(scheduled_for))
@@ -282,7 +302,15 @@ class JobQueue:
             f"veridir:scheduled:v1:{schedule_id}:{text}",
         )
         dedupe_key = f"schedule:{schedule_id}:{text}"
-        return self._enqueue(ref, counterfactual, dedupe_key, run_id, "schedule", dedupe_key)
+        return self._enqueue(
+            ref, counterfactual, dedupe_key, run_id, "schedule", dedupe_key,
+            connection=connection, now=now,
+        )
+
+    def run_scheduler_once(self, *, now: datetime) -> Job | None:
+        from veridir.schedules import run_scheduler_once
+
+        return run_scheduler_once(self, now=now)
 
     def claim_next(self, *, now: datetime | None = None) -> Job | None:
         current = now or datetime.now(UTC)
@@ -314,6 +342,30 @@ class JobQueue:
 
         return None if job is None else execute_job(self, job)
 
+    def log_result(
+        self, job: Job, *, entry_point: str = "cli", http_request_id: str | None = None
+    ) -> None:
+        event = {
+            "complete": "job_completed",
+            "degraded": "job_degraded",
+            "failed": "job_failed",
+            "cancelled": "job_cancelled",
+        }.get(job.state)
+        if event is None:
+            return
+        fields = {
+            "event": event,
+            "job_id": str(job.id),
+            "run_id": str(job.resource_id),
+            "entry_point": entry_point,
+            "http_request_id": http_request_id,
+        }
+        logger.info(
+            "%s job_id=%s run_id=%s entry_point=%s http_request_id=%s",
+            event, job.id, job.resource_id, entry_point, http_request_id,
+            extra=fields,
+        )
+
     def run_worker_once(
         self, *, now: datetime | None = None, stop_event: StopEvent | None = None
     ) -> Job | None:
@@ -323,7 +375,11 @@ class JobQueue:
         try:
             if stop_event is not None:
                 stop_event.wait(0)
-            return self.execute(self.claim_next(now=current))
+            result = self.execute(self.claim_next(now=current))
+            if result is not None:
+                entry_point = "scheduler" if result.dedupe_key.startswith("schedule:") else "cli"
+                self.log_result(result, entry_point=entry_point)
+            return result
         finally:
             self.stop_event = None
             self.heartbeat_interval = 30.0
