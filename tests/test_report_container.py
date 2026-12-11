@@ -108,6 +108,37 @@ def test_no_write_builder_matches_manual_cli_result(tmp_path: Path) -> None:
     assert actual.data == expected
 
 
+def test_cli_reuses_manifest_validated_before_verification(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import veridir.report as report_module
+
+    paths = build_tiny_case(tmp_path / "case")
+    original_builder = report_module.build_verification_report
+    original_load = report_module.load_manifest
+
+    def checked_builder(*args, **kwargs):
+        submitted = original_builder(*args, **kwargs)
+
+        def fail_reload(path: Path | None) -> CaseManifest | None:
+            raise AssertionError("writer reparsed manifest after verification")
+
+        monkeypatch.setattr(report_module, "load_manifest", fail_reload)
+        return submitted
+
+    monkeypatch.setattr(report_module, "build_verification_report", checked_builder)
+    status = verify_case(
+        case_db=paths["case"],
+        audit_jsonl=paths["audit"],
+        out=tmp_path / "report.json",
+        claims=paths["claims"],
+        manifest=paths["manifest"],
+        run_id="validated-manifest",
+    )
+    monkeypatch.setattr(report_module, "load_manifest", original_load)
+    assert status == 1
+
+
 def test_cli_tiny_case_remains_degraded(tmp_path: Path) -> None:
     paths = build_tiny_case(tmp_path / "case")
     result = CliRunner().invoke(
@@ -217,10 +248,10 @@ def test_workspace_independent_association_stays_inferred(tmp_path: Path) -> Non
     paths = build_tiny_case(tmp_path / "case")
     workspace = FakeWorkspace(paths)
     candidate = next(
-        claim
+        claim.model_copy(update={"text": "Independent association proposed after archival"})
         for claim in ClaimBatch.model_validate_json(paths["claims"].read_text()).claims
         if claim.predicate == "association"
-    )
+    ).identified()
     report = build_workspace_report(
         workspace,
         workspace.ref,

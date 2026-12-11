@@ -4,7 +4,7 @@ import hashlib
 import platform
 import sqlite3
 from contextlib import AbstractContextManager
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Protocol
@@ -56,6 +56,7 @@ SCHEMA_VERSION = "veridir.report/1"
 class SubmittedReport:
     data: dict[str, Any]
     status: int
+    _manifest: CaseManifest | None = field(default=None, compare=False, repr=False)
 
 
 def exit_for_error(error: VeridirError) -> int:
@@ -152,16 +153,18 @@ def evaluate_claim_set(
 ) -> SubmittedReport:
     evaluations: list[ClaimEvaluation] = []
     absence_results = []
-    provided = {claim.claim_id for claim in result.claims}
     if candidate_only is not None:
         if candidate_only.predicate not in {"observed", "association"}:
             raise VeridirError("CLAIM_SCHEMA_ERROR", "Candidate must be observed or association")
-        candidates = [canonical_claims([candidate_only], bundle)[0]]
+        candidate = canonical_claims([candidate_only], bundle)[0]
+        result = result.model_copy(update={"claims": [candidate]})
+        candidates = [candidate]
     else:
         candidates = sorted(
             {claim.claim_id: claim for claim in [*manual.claims, *result.claims]}.values(),
             key=lambda item: item.claim_id,
         )
+    provided = {claim.claim_id for claim in result.claims}
     for claim in candidates:
         if claim.source == "model" and claim.claim_id not in provided:
             continue
@@ -308,7 +311,9 @@ def evaluate_claim_set(
     from veridir.mulder import assert_input_unchanged
 
     assert_input_unchanged(bundle, verify_bytes=True)
-    return SubmittedReport(data=report, status=int(report["run_status"] == "degraded"))
+    return SubmittedReport(
+        data=report, status=int(report["run_status"] == "degraded"), _manifest=manifest
+    )
 
 
 def build_workspace_report(
@@ -382,11 +387,10 @@ def verify_case(
     protected = [case_db, audit_jsonl] + ([claims] if claims else [])
     if manifest is not None:
         protected.append(manifest)
-    case_manifest = load_manifest(manifest)
     atomic_report(
         out,
         canonical_bytes(submitted.data) + b"\n",
         protected,
-        case_manifest.evidence_roots if case_manifest else [],
+        submitted._manifest.evidence_roots if submitted._manifest else [],
     )
     return submitted.status
