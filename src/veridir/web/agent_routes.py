@@ -28,7 +28,8 @@ from veridir.web.ui import _form, _message, _mutation, _render
 from veridir.workspace import SnapshotRef
 
 api_router = APIRouter()
-agent_ui_router = APIRouter()
+ui_router = APIRouter()
+agent_ui_router = ui_router
 templates = Jinja2Templates(directory=Path(__file__).with_name("templates"))
 Principal = Annotated[Literal["local"], Depends(api_principal)]
 IdempotencyKey = Annotated[
@@ -274,4 +275,4 @@ async def ui_verify(
 
 router = api_router
 
-__all__ = ["api_router", "agent_ui_router", "router"]
+__all__ = ["api_router", "agent_ui_router", "router", "ui_router"]
