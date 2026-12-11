@@ -1,0 +1,21 @@
+{% extends "base.html" %}
+{% block title %}Comparisons · VERIDIR{% endblock %}
+{% block content %}
+<h1>Run comparisons</h1>
+<p>Compare immutable stored reports from the same Mulder case. Added, removed and changed evaluations remain separate. Unknown results never count as support.</p>
+{% if comparisons %}
+<div class="table-region" role="region" aria-labelledby="comparison-list-caption" tabindex="0">
+<table><caption id="comparison-list-caption">Stored comparisons</caption><thead><tr><th scope="col">Created</th><th scope="col">Before run</th><th scope="col">After run</th><th scope="col">Open</th></tr></thead><tbody>
+{% for item in comparisons %}<tr><td><time>{{ item.created_at }}</time></td><td class="identifier"><a href="/ui/runs/{{ item.left_run_id }}">{{ item.left_run_id }}</a></td><td class="identifier"><a href="/ui/runs/{{ item.right_run_id }}">{{ item.right_run_id }}</a></td><td><a href="/ui/comparisons/{{ item.id }}">Read comparison</a></td></tr>{% endfor %}
+</tbody></table></div>
+{% else %}<section class="empty-state"><h2>No comparisons stored</h2><p>Run manual verification for a registered snapshot, then compare two stored runs.</p></section>{% endif %}
+<h2 id="compare-heading">Compare two runs</h2>
+<form action="/ui/comparisons" method="post" aria-labelledby="compare-heading">
+  <input type="hidden" name="csrf_token" value="{{ csrf_token }}"><input type="hidden" name="idempotency_key" value="{{ idempotency_key }}">
+  <label for="left-run">Before run UUID</label><input id="left-run" name="left_run_id" required maxlength="36" spellcheck="false" autocomplete="off">
+  <label for="right-run">After run UUID</label><input id="right-run" name="right_run_id" required maxlength="36" spellcheck="false" autocomplete="off">
+  <p class="hint">Run identifiers are available on each case snapshot and stored-run page.</p>
+  <button type="submit">Create immutable comparison</button>
+</form>
+{% endblock %}
+{% block context %}<section><h2>Comparison boundary</h2><p>This view reports evidence, coverage and typed evaluation changes. It does not infer improvement or change either report.</p></section>{% endblock %}

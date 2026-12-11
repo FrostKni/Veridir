@@ -1,0 +1,39 @@
+{% extends "base.html" %}
+{% block title %}Investigation preview · VERIDIR{% endblock %}
+{% block content %}
+<h1>Offline investigation preview</h1>
+<p>Read stored questions, source coverage and literal search results. This page invokes no model and produces no conclusion or proposal.</p>
+{% if choices %}<form action="/ui/investigation" method="get" aria-labelledby="scope-heading">
+<h2 id="scope-heading">Snapshot scope</h2><label for="snapshot">Case and immutable snapshot</label>
+<select id="snapshot" name="snapshot" required><option value="">Choose a snapshot</option>{% for choice in choices %}<option value="{{ choice.case_id }}&#10;{{ choice.snapshot_id }}"{% if choice.case_id == selected_case and choice.snapshot_id == selected_snapshot %} selected{% endif %}>{{ choice.label }} — {{ choice.mulder_case_id }} — {{ choice.created_at }}</option>{% endfor %}</select><button type="submit">Open snapshot preview</button></form>
+{% endif %}
+{% if preview %}
+<section><h2>Coverage: {{ preview.coverage.state }}</h2>{% if preview.coverage.state != 'complete' %}<p class="message warning">Coverage is incomplete, missing or unverified. Search results cannot establish a global absence.</p>{% endif %}
+<p>Required source IDs: {{ preview.coverage.required_sources | join(', ') or 'None' }}. Missing: {{ preview.coverage.missing_sources | join(', ') or 'None' }}. Failed or unknown: {{ preview.coverage.failed_sources | join(', ') or 'None' }}.</p>
+<ol>{% for source in preview.coverage.sources %}<li><strong>Source {{ source.source_id }}: {{ source.source_name }}</strong><p>Host: {{ source.host_scope or 'Unscoped' }}. Required: {{ source.required }}. Extractor: {{ source.extractor }}.</p><p>Stored slice: {{ source.stored_slice }}. Reference: {{ source.reference }}. Original file: {{ source.original_file }}. Slice-to-origin: {{ source.slice_to_origin_link }}. Integrity: {{ source.integrity }}. Ingestion: {{ source.ingestion_state }}.</p>{% if source.reference != 'resolved' or source.failure_reasons %}<p class="warning">Stale, dangling or incomplete coverage: {{ source.failure_reasons | join(', ') or 'Reference is ' + source.reference }}.</p>{% endif %}</li>{% endfor %}</ol></section>
+<section><h2>Stored investigation questions</h2>{% for question in preview.questions %}<article><h3 class="identifier">{{ question.question_id }}</h3><p>{{ question.question }}</p><dl><dt>Phase and system</dt><dd>{{ question.phase }} · {{ question.system }}</dd><dt>Recorded resolution</dt><dd>{{ question.resolution }}; resolved: {{ question.resolved }}</dd><dt>Findings</dt><dd>{{ question.finding_ids }}</dd><dt>Recorded reason</dt><dd>{{ question.reason }}</dd><dt>Recorded at</dt><dd>{{ question.recorded_at }}</dd></dl><p><a href="/ui/investigation?case_id={{ ref.case_id }}&snapshot_id={{ selected_snapshot | urlencode }}&question_id={{ question.question_id | urlencode }}">Open only this stored question</a></p></article>{% else %}<p>No stored question matches this selection.</p>{% endfor %}</section>
+<search><form action="/ui/investigation" method="get" aria-labelledby="literal-heading"><h2 id="literal-heading">Literal source-window search</h2>
+<input type="hidden" name="case_id" value="{{ ref.case_id }}"><input type="hidden" name="snapshot_id" value="{{ selected_snapshot }}">
+<label for="query">Exact text (1–1000 characters)</label><input id="query" type="search" name="query" value="{{ query }}" minlength="1" maxlength="1000" required spellcheck="false">
+<fieldset><legend>Source scope (optional)</legend>{% for source in preview.coverage.sources %}<label for="source-{{ source.source_id }}"><input id="source-{{ source.source_id }}" name="source_ids" type="checkbox" value="{{ source.source_id }}"{% if source.source_id | string in selected_sources %} checked{% endif %}> Source {{ source.source_id }}: {{ source.source_name }}</label>{% endfor %}<p class="hint">Leave all source boxes unchecked to search every stored source.</p></fieldset>
+<input type="hidden" name="case_sensitive" value="0"><label for="case-sensitive"><input id="case-sensitive" name="case_sensitive" type="checkbox" value="1"{% if case_sensitive %} checked{% endif %}> Case-sensitive exact match</label>
+<button type="submit">Search stored windows</button></form></search>
+{% if preview.search %}<section><h2>Observed literal matches</h2><p>Only observed matches are listed. An empty list is not a whole-case absence finding.</p>
+{% for result in preview.search.windows %}<article class="evidence-reader"><h3>Source {{ result.window.source_id }} {{ result.window.source_name }} · window {{ result.window.window.window_id }}</h3><pre><code tabindex="0">{{ result.window.window.raw_text[:result.start] }}<mark>{{ result.window.window.raw_text[result.start:result.end] }}</mark>{{ result.window.window.raw_text[result.end:] }}</code></pre><dl><dt>Match offsets and count</dt><dd>{{ result.start }}–{{ result.end }}; {{ result.match_count }} match(es) in this window</dd><dt>Lines and event time</dt><dd>{{ result.window.window.line_start }}–{{ result.window.window.line_end }}; {{ result.window.window.event_time or 'Not recorded' }}</dd><dt>Host and extractor</dt><dd>{{ result.window.host_scope or 'Unscoped' }} · {{ result.window.extractor }}</dd><dt>Snapshot</dt><dd class="identifier">{{ result.window.snapshot_id }}</dd></dl></article>{% else %}<p>No literal match was observed in this page and selected scope.</p>{% endfor %}
+{% for reason in preview.search.reasons %}<p class="message warning">Search skipped a row: {{ reason }}. Bounds are unavailable, not confirmed absent.</p>{% endfor %}
+{% if next_query %}<p><a href="/ui/investigation?{{ next_query }}">Next observed match page</a></p>{% endif %}</section>{% endif %}
+<section><h2>Optional investigation proposal</h2>
+<p>Prepared proposals are unverified model drafts. A separate disclosure and approval step is mandatory before any outbound provider request.</p>
+{% if request.app.state.settings.provider_origin %}
+<form action="/ui/cases/{{ ref.case_id }}/snapshots/{{ selected_snapshot }}/investigation-proposals/preview" method="post">
+<input type="hidden" name="csrf_token" value="{{ csrf_token }}"><input type="hidden" name="idempotency_key" value="{{ idempotency_key }}">
+<input type="hidden" name="case_sensitive" value="{{ 'true' if case_sensitive else 'false' }}">
+{% for source_id in selected_sources %}<input type="hidden" name="source_ids" value="{{ source_id }}">{% endfor %}
+<label for="proposal-question">Stored question ID (optional)</label><input id="proposal-question" name="question_id" type="text" maxlength="100">
+<label for="proposal-query">Preview context query (optional)</label><input id="proposal-query" name="query" type="search" value="{{ query }}" minlength="1" maxlength="1000" spellcheck="false">
+<button type="submit">Prepare exact-context preview</button></form>
+{% else %}<p class="empty-state">Agent features are unavailable without an explicitly configured provider origin, model and foreground credential. No key is accepted in this browser.</p>{% endif %}
+</section>
+{% elif not choices %}<section class="empty-state"><h2>No registered snapshots</h2><p>Acquire evidence into Mulder, then <a href="/ui/cases">register a case</a> before opening an offline investigation preview.</p></section>{% endif %}
+{% endblock %}
+{% block context %}<section><h2>Read-only scope</h2><p>Source text and question fields are untrusted data. Resolution “answered” alone sets resolved=true; every other recorded value remains false with its raw label preserved. No model invoked.</p></section>{% endblock %}
