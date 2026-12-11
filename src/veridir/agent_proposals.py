@@ -6,6 +6,7 @@ import hashlib
 import hmac
 import json
 import sqlite3
+import threading
 from contextlib import nullcontext
 from typing import TYPE_CHECKING, Any, Literal
 from uuid import UUID, uuid4
@@ -60,11 +61,18 @@ class ContextSlice(StrictModel):
     raw_text: str = Field(max_length=2000)
 
 
+class DisclosedQuestion(StrictModel):
+    id: str
+    text: str
+
+
 class ContextPage(StrictModel):
     preview_id: UUID
     offset: int
     slices: list[ContextSlice]
     next_offset: int | None
+    question: DisclosedQuestion | None
+    query: LiteralQuery | None
 
 
 class PreviewRecord(StrictModel):
@@ -105,6 +113,8 @@ class ProposalRecord(StrictModel):
 
 
 class AgentProposalService:
+    _DECISION_LOCK = threading.RLock()
+
     def __init__(
         self,
         workspace: Workspace,
@@ -264,6 +274,12 @@ class AgentProposalService:
             offset=offset,
             slices=[ContextSlice.model_validate(item) for item in selected],
             next_offset=offset + len(selected) if offset + len(selected) < len(windows) else None,
+            question=DisclosedQuestion.model_validate(context["question"])
+            if context["question"] is not None
+            else None,
+            query=LiteralQuery.model_validate(context["query"])
+            if context["query"] is not None
+            else None,
         )
 
     def approve(
@@ -420,22 +436,47 @@ class AgentProposalService:
         with self.workspace.open_snapshot(ref) as context:
             try:
                 for draft in drafts:
+                    candidate = draft.candidate_claim
+                    known_scopes = {
+                        source.host_scope
+                        for source in context.bundle.sources.values()
+                        if source.host_scope
+                    }
+                    if context.manifest is not None:
+                        known_scopes.update(context.manifest.hosts)
+                    if candidate is not None:
+                        for entity in (candidate.subject, candidate.object):
+                            if (
+                                entity is not None
+                                and entity.host_scope is not None
+                                and entity.host_scope not in known_scopes
+                            ):
+                                raise VeridirError(
+                                    "AGENT_PROPOSAL_INVALID", "Model-invented host scope"
+                                )
+                        if not draft.citations:
+                            raise VeridirError(
+                                "AGENT_PROPOSAL_INVALID", "Hypothesis has no citation"
+                            )
                     for citation in draft.citations:
                         reason, _ = validate_ref(context.bundle, citation)
                         if reason:
                             raise VeridirError("AGENT_PROPOSAL_INVALID", "Citation is not exact")
-                        if (
-                            draft.candidate_claim
-                            and draft.candidate_claim.subject.host_scope
-                            != context.bundle.sources[citation.source_id].host_scope
+                        source = context.bundle.sources.get(citation.source_id)
+                        if source is None:
+                            raise VeridirError("AGENT_PROPOSAL_INVALID", "Unknown evidence source")
+                        citation_host = source.host_scope
+                        if candidate is not None and any(
+                            entity is not None
+                            and entity.host_scope is not None
+                            and entity.host_scope != citation_host
+                            for entity in (candidate.subject, candidate.object)
                         ):
                             raise VeridirError(
                                 "AGENT_PROPOSAL_INVALID", "Candidate host scope differs"
                             )
-                    if draft.candidate_claim is not None:
-                        canonical_claims(
-                            [draft.candidate_claim], context.bundle, require_resolved_refs=True
-                        )
+                    if candidate is not None:
+                        canonical_claims([candidate], context.bundle, require_resolved_refs=True)
                     valid.append(draft)
             except VeridirError as exc:
                 raise VeridirError(
@@ -538,25 +579,42 @@ class AgentProposalService:
         )
 
     def decide(
-        self, proposal_id: UUID, decision: Literal["approved", "rejected"], *, actor: str
-    ) -> None:
-        row = self._row(proposal_id)
-        if row["state"] not in {"draft", "approved"}:
-            raise VeridirError("AGENT_DECISION_INVALID", "Proposal decision is already settled")
-        if decision == "rejected" or row["state"] == "draft":
+        self,
+        proposal_id: UUID,
+        decision: Literal["approved", "rejected"],
+        *,
+        actor: str,
+        key: str,
+    ) -> ProposalRecord:
+        validate_key(key)
+        payload = {"proposal_id": str(proposal_id), "decision": decision}
+        with self._DECISION_LOCK:
+            replay = idempotent_response(self.workspace, "agent.decision", key, payload)
+            if replay is not None:
+                return ProposalRecord.model_validate(replay, strict=False)
+            row = self._row(proposal_id)
+            if row["state"] not in {"draft", "approved"}:
+                raise VeridirError("AGENT_DECISION_INVALID", "Proposal decision is already settled")
+            if decision != "rejected" and row["state"] != "draft":
+                raise VeridirError("AGENT_DECISION_INVALID", "Proposal is already approved")
             with self.workspace.store.transaction() as connection:
-                connection.execute(
-                    "UPDATE proposals SET state=?,updated_at=? WHERE id=?",
-                    (decision, _now(), str(proposal_id)),
+                changed = connection.execute(
+                    "UPDATE proposals SET state=?,updated_at=? WHERE id=? AND state=?",
+                    (decision, _now(), str(proposal_id), row["state"]),
                 )
+                if changed.rowcount != 1:
+                    raise VeridirError("AGENT_DECISION_INVALID", "Proposal decision changed")
                 connection.execute(
                     "INSERT INTO receipts(job_id,step,state,actor,input_digest,"
-                "payload_digest,created_at)"
+                    "payload_digest,created_at)"
                     " VALUES (NULL,'proposal_decision',?,?,?,?,?)",
                     (decision, actor, row["candidate_digest"], str(proposal_id), _now()),
                 )
-        else:
-            raise VeridirError("AGENT_DECISION_INVALID", "Proposal is already approved")
+                result = self.get(proposal_id).model_dump(mode="json")
+                claim_idempotency(
+                    connection, "agent.decision", key, payload, str(proposal_id), result
+                )
+            return ProposalRecord.model_validate(result, strict=False)
 
     def verify(self, proposal_id: UUID, *, key: str) -> Job:
         validate_key(key)
@@ -577,21 +635,73 @@ class AgentProposalService:
             key=key,
         )
 
-    def settle_verification(self, proposal_id: UUID, run_id: UUID) -> None:
+    def _settle_completed_candidate(
+        self,
+        proposal_id: UUID,
+        run_id: UUID,
+        *,
+        connection: sqlite3.Connection | None = None,
+    ) -> None:
+        from veridir.strict_json import loads_value
+        from veridir.workspace import settle_candidate_report
+
+        transaction = (
+            nullcontext(connection)
+            if connection is not None
+            else self.workspace.store.transaction()
+        )
+        with transaction as current:
+            assert current is not None
+            run = current.execute("SELECT * FROM runs WHERE id=?", (str(run_id),)).fetchone()
+            if run is None:
+                raise VeridirError("REPORT_IDENTITY_CONFLICT", "Candidate run is missing")
+            data = self.workspace._read(
+                self.workspace.root / "runs" / str(run_id) / "report.json",
+                limit=256 * 1024 * 1024,
+            )
+            if hashlib.sha256(data).hexdigest() != run["report_sha256"]:
+                raise VeridirError("REPORT_IDENTITY_CONFLICT", "Candidate report bytes differ")
+            claims = loads_value(data.decode()).get("claims", [])
+            if len(claims) != 1:
+                raise VeridirError("REPORT_IDENTITY_CONFLICT", "Candidate evaluation is not unique")
+            proposal = current.execute(
+                "SELECT candidate_digest FROM proposals WHERE id=?", (str(proposal_id),)
+            ).fetchone()
+            if proposal is None:
+                raise VeridirError("REPORT_IDENTITY_CONFLICT", "Candidate proposal is missing")
+            settle_candidate_report(
+                current,
+                proposal_id,
+                run_id,
+                claims[0],
+                candidate_digest=proposal["candidate_digest"],
+            )
+
+    def settle_verification(
+        self,
+        proposal_id: UUID,
+        run_id: UUID,
+        *,
+        connection: sqlite3.Connection | None = None,
+    ) -> None:
         from veridir.analysis import read_evaluations
+        from veridir.workspace import settle_candidate_report
 
         self._row(proposal_id)
-        evaluations = read_evaluations(self.workspace, run_id)
-        matching = [item for item in evaluations if item.kind == "claim"]
+        matching = [
+            item for item in read_evaluations(self.workspace, run_id) if item.kind == "claim"
+        ]
         if len(matching) != 1:
             raise VeridirError("REPORT_IDENTITY_CONFLICT", "Candidate evaluation is not unique")
-        verdict = matching[0].evaluation.verdict
-        with self.workspace.store.transaction() as connection:
-            connection.execute(
-                "UPDATE proposals SET state=?,evaluation_id=?,evaluation_status='complete',"
-                "associated_run_id=?,updated_at=? WHERE id=? AND state='approved'",
-                (verdict, matching[0].evaluation_id, str(run_id), _now(), str(proposal_id)),
-            )
+        evaluation = matching[0].evaluation.model_dump(mode="json")
+        transaction = (
+            nullcontext(connection)
+            if connection is not None
+            else self.workspace.store.transaction()
+        )
+        with transaction as current:
+            assert current is not None
+            settle_candidate_report(current, proposal_id, run_id, evaluation, candidate_digest=None)
 
     def fail_verification(self, proposal_id: UUID, code: str) -> None:
         with self.workspace.store.transaction() as connection:
@@ -609,6 +719,10 @@ def execute_agent_job(queue: JobQueue, job: Job, service: AgentProposalService) 
     current = queue.get(job.id)
     if current.state in {"complete", "degraded", "failed", "interrupted", "cancelled"}:
         return current
+    if current.cancel_requested:
+        from veridir.case_jobs import _cancel
+
+        return _cancel(queue, current)
     try:
         preview, data = service.saved_preview(current)
         result = service._client().complete(preview, approved_context_digest=preview.context_digest)

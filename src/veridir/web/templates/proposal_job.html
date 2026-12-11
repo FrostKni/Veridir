@@ -3,5 +3,8 @@
 <h1>Proposal job</h1>
 <p>State: <strong>{{ job.state }}</strong></p>
 {% if job.error_code %}<p>Error: {{ job.error_code }}</p>{% endif %}
+{% for proposal_id in proposal_ids %}
+<p><a href="/ui/investigation-proposals/{{ proposal_id }}">View saved proposal {{ proposal_id }}</a></p>
+{% endfor %}
 <p>Provider calls are never automatically retried after interruption. A new disclosure and approval are required.</p>
 {% endblock %}

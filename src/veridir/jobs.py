@@ -93,6 +93,22 @@ class JobQueue:
         self.agent_executor: Any = None
         self.agent_service: AgentProposalService | None = None
 
+    def _candidate_is_approved(self, input_json: dict[str, Any]) -> bool:
+        proposal_id = input_json.get("candidate_id")
+        if proposal_id is None:
+            return True
+        with self.workspace.store.connect() as connection:
+            row = connection.execute(
+                "SELECT state,associated_run_id FROM proposals WHERE id=?", (proposal_id,)
+            ).fetchone()
+        if (
+            row is None
+            or row["state"] != "approved"
+            and row["associated_run_id"] != input_json["run_id"]
+        ):
+            raise VeridirError("REPORT_IDENTITY_CONFLICT", "Candidate proposal is not approved")
+        return True
+
     def get(self, job_id: UUID | str) -> Job:
         with self.workspace.store.connect() as connection:
             row = connection.execute("SELECT * FROM jobs WHERE id=?", (str(job_id),)).fetchone()
@@ -334,11 +350,23 @@ class JobQueue:
                 if existing is not None:
                     if existing["request_digest"] != request_digest:
                         raise VeridirError("IDEMPOTENCY_KEY_REUSED", "Verification key was reused")
-                    return _row_job(
+                    job = _row_job(
                         connection.execute(
                             "SELECT * FROM jobs WHERE id=?", (existing["resource_id"],)
                         ).fetchone()
                     )
+                    self._candidate_is_approved(job.input_json)
+                    if job.state in {"complete", "degraded"} and proposal_id is not None:
+                        from veridir.agent_proposals import AgentProposalService
+                        from veridir.settings import Settings
+
+                        service = self.agent_service or AgentProposalService(
+                            self.workspace, Settings(root=self.workspace.root)
+                        )
+                        service._settle_completed_candidate(
+                            proposal_id, job.resource_id, connection=connection
+                        )
+                    return job
                 connection.execute(
                     "INSERT INTO runs(id,case_id,snapshot_id,state,request_id,"
                     "report_name,created_at,updated_at)"

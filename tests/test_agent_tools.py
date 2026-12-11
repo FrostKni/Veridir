@@ -66,6 +66,53 @@ def test_only_read_tools_and_saved_proposals_reachable(tmp_path: Path) -> None:
     assert tuple(receipt) == ("local", "agent_preview_approved", "approved")
 
 
+def test_preview_discloses_stored_question_and_exact_query(tmp_path: Path) -> None:
+    store, ref, settings = workspace(tmp_path)
+    service = AgentProposalService(store, settings)
+    query = LiteralQuery(text=QUOTE, case_sensitive=False, source_ids=[1])
+    preview = service.preview(ref, question_id="q1", query=query, key="preview-key-000001")
+    context = service.context(preview.preview_id, offset=0, limit=10)
+    assert context.question is not None
+    assert context.question.id == "q1"
+    assert context.question.text == "Did this execute?"
+    assert context.query == query
+
+
+def test_candidate_rejects_foreign_subject_or_object_scope(tmp_path: Path) -> None:
+    store, ref, settings = workspace(tmp_path)
+    service = AgentProposalService(store, settings)
+    preview = service.preview(ref, query=LiteralQuery(text=QUOTE), key="preview-key-000001")
+    for entity in ("subject", "object"):
+        claim = {
+            "finding_id": "f1",
+            "text": "association",
+            "subject": {"kind": "process", "id": "spinlock.exe", "host_scope": "host-1"},
+            "predicate": "association",
+            "object": {"kind": "host", "id": "host-1", "host_scope": "host-1"},
+            "relationship_evidence": "quoted host association",
+            "source": "model",
+            "evidence_refs": [locator()],
+        }
+        claim[entity]["host_scope"] = "invented-host"
+        draft = ProposalDraft.model_validate(
+            {
+                "kind": "hypothesis",
+                "summary": "foreign",
+                "citations": [locator()],
+                "candidate_claim": claim,
+            }
+        )
+        with pytest.raises(VeridirError, match="evidence validation"):
+            service.save_validated(
+                preview.preview_id,
+                [draft],
+                requested_model="proposal-model",
+                returned_model="proposal-model",
+            )
+        with store.store.connect() as connection:  # Nothing persists for either invalid entity.
+            assert connection.execute("SELECT count(*) FROM proposals").fetchone()[0] == 0
+
+
 def test_unavailable_preview_never_sends_or_needs_a_key(tmp_path: Path) -> None:
     store, ref, _ = workspace(tmp_path)
     service = AgentProposalService(store, Settings(root=store.root, operator_root=tmp_path))
@@ -141,7 +188,7 @@ def test_persisted_observed_and_association_are_separately_evaluated(tmp_path: P
             requested_model="proposal-model",
             returned_model="proposal-model",
         )[0]
-        service.decide(row_id, "approved", actor="local")
+        service.decide(row_id, "approved", actor="local", key=f"decision-{predicate}-01")
         job = service.verify(row_id, key=f"verify-{predicate}-0001")
         queue = JobQueue(store)
         queue.agent_service = service
@@ -182,7 +229,7 @@ def test_candidate_publisher_rejects_substitution_without_touching_manual_path(
         requested_model="proposal-model",
         returned_model="proposal-model",
     )[0]
-    service.decide(proposal_id, "approved", actor="local")
+    service.decide(proposal_id, "approved", actor="local", key="decision-candidate-1")
     job = service.verify(proposal_id, key="candidate-publish-01")
     queue = JobQueue(store)
     queue.agent_service = service
@@ -207,6 +254,145 @@ def test_candidate_publisher_rejects_substitution_without_touching_manual_path(
     assert record.evaluation_id.startswith("sha256:")
 
 
+def test_decision_write_rolls_back_if_idempotency_claim_fails(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    store, ref, settings = workspace(tmp_path)
+    service = AgentProposalService(store, settings)
+    preview = service.preview(ref, query=LiteralQuery(text=QUOTE), key="preview-rollback-1")
+    draft = ProposalDraft.model_validate(
+        {"kind": "next_query", "summary": "read only", "query": {"text": "x", "source_ids": []}}
+    )
+    proposal_id = service.save_validated(
+        preview.preview_id,
+        [draft],
+        requested_model="proposal-model",
+        returned_model="proposal-model",
+    )[0]
+    import veridir.agent_proposals
+
+    def crash(*args, **kwargs):
+        raise RuntimeError("injected idempotency failure")
+
+    monkeypatch.setattr(veridir.agent_proposals, "claim_idempotency", crash)
+    with pytest.raises(RuntimeError):
+        service.decide(proposal_id, "approved", actor="local", key="decision-rollback1")
+    assert service.get(proposal_id).state == "draft"
+    with store.store.connect() as connection:
+        assert (
+            connection.execute(
+                "SELECT count(*) FROM receipts WHERE step='proposal_decision'"
+            ).fetchone()[0]
+            == 0
+        )
+        assert (
+            connection.execute(
+                "SELECT count(*) FROM idempotency WHERE operation='agent.decision'"
+            ).fetchone()[0]
+            == 0
+        )
+
+
+def test_decision_and_idempotency_are_one_atomic_operation(tmp_path: Path) -> None:
+    store, ref, settings = workspace(tmp_path)
+    service = AgentProposalService(store, settings)
+    preview = service.preview(ref, query=LiteralQuery(text=QUOTE), key="preview-decision-01")
+    draft = ProposalDraft.model_validate(
+        {
+            "kind": "hypothesis",
+            "summary": "literal",
+            "citations": [locator()],
+            "candidate_claim": {
+                "finding_id": "f1",
+                "text": "literal",
+                "subject": {"kind": "process", "id": "spinlock.exe", "host_scope": "host-1"},
+                "predicate": "observed",
+                "expected_observation": QUOTE,
+                "evidence_refs": [locator()],
+            },
+        }
+    )
+    proposal_id = service.save_validated(
+        preview.preview_id,
+        [draft],
+        requested_model="proposal-model",
+        returned_model="proposal-model",
+    )[0]
+    first = service.decide(proposal_id, "approved", actor="local", key="decision-key-0001")
+    replay = service.decide(proposal_id, "approved", actor="local", key="decision-key-0001")
+    assert replay == first
+    with pytest.raises(VeridirError) as changed:
+        service.decide(proposal_id, "rejected", actor="local", key="decision-key-0001")
+    assert changed.value.code == "IDEMPOTENCY_KEY_REUSED"
+    with store.store.connect() as connection:
+        assert (
+            connection.execute(
+                "SELECT count(*) FROM receipts WHERE step='proposal_decision'"
+            ).fetchone()[0]
+            == 1
+        )
+
+
+def test_candidate_commit_crash_is_settled_during_recovery(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    store, ref, settings = workspace(tmp_path)
+    service = AgentProposalService(store, settings)
+    preview = service.preview(ref, query=LiteralQuery(text=QUOTE), key="preview-crash-0001")
+    draft = ProposalDraft.model_validate(
+        {
+            "kind": "hypothesis",
+            "summary": "literal",
+            "citations": [locator()],
+            "candidate_claim": {
+                "finding_id": "f1",
+                "text": "literal",
+                "subject": {"kind": "process", "id": "spinlock.exe", "host_scope": "host-1"},
+                "predicate": "observed",
+                "expected_observation": QUOTE,
+                "evidence_refs": [locator()],
+            },
+        }
+    )
+    proposal_id = service.save_validated(
+        preview.preview_id,
+        [draft],
+        requested_model="proposal-model",
+        returned_model="proposal-model",
+    )[0]
+    service.decide(proposal_id, "approved", actor="local", key="decision-crash-01")
+    queued = service.verify(proposal_id, key="verify-crash-0001")
+    queue = JobQueue(store)
+    queue.agent_service = service
+
+    class Crash(BaseException):
+        pass
+
+    real_commit = store.commit_job
+
+    def crash_after_commit(*args, **kwargs):
+        real_commit(*args, **kwargs)
+        raise Crash()
+
+    monkeypatch.setattr(store, "commit_job", crash_after_commit)
+    with pytest.raises(Crash):
+        queue.execute(queue.claim_next())
+    assert queue.get(queued.id).state in {"complete", "degraded"}
+    assert service.get(proposal_id).state == "grounded"
+    assert len(list((store.root / "runs").glob("*/report.json"))) == 1
+    assert service.get(proposal_id).associated_run_id == queued.resource_id
+    with store.store.transaction() as connection:
+        connection.execute(
+            "UPDATE proposals SET state='approved',evaluation_id=NULL,"
+            "evaluation_status=NULL,associated_run_id=NULL WHERE id=?",
+            (str(proposal_id),),
+        )
+    replay = service.verify(proposal_id, key="verify-crash-0001")
+    assert replay.id == queued.id
+    assert service.get(proposal_id).state == "grounded"
+    assert len(list((store.root / "runs").glob("*/report.json"))) == 1
+
+
 def test_next_query_cannot_be_verified_or_executed(tmp_path: Path) -> None:
     store, ref, settings = workspace(tmp_path)
     service = AgentProposalService(store, settings)
@@ -225,7 +411,7 @@ def test_next_query_cannot_be_verified_or_executed(tmp_path: Path) -> None:
         requested_model="proposal-model",
         returned_model="proposal-model",
     )[0]
-    service.decide(row_id, "approved", actor="local")
+    service.decide(row_id, "approved", actor="local", key="decision-next-query-1")
     with pytest.raises(VeridirError) as exc:
         service.verify(row_id, key="verify-next-00001")
     assert exc.value.code == "AGENT_VERIFICATION_INVALID"

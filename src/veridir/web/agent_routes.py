@@ -7,8 +7,9 @@ from typing import Annotated, Literal, cast
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, Header, Query, Request
-from fastapi.responses import HTMLResponse
+from fastapi.responses import HTMLResponse, RedirectResponse
 from pydantic import Field
+from starlette.responses import Response
 from starlette.templating import Jinja2Templates
 
 from veridir.agent_proposals import (
@@ -21,7 +22,7 @@ from veridir.case_access import LiteralQuery
 from veridir.errors import VeridirError
 from veridir.jobs import Job
 from veridir.models import StrictModel
-from veridir.reviews import idempotent_response, validate_key
+from veridir.reviews import validate_key
 from veridir.web.auth import api_principal, ui_session
 from veridir.web.read_routes import _snapshot_ref
 from veridir.web.ui import _form, _message, _mutation, _render
@@ -57,6 +58,7 @@ class AgentJobResponse(StrictModel):
     job_id: UUID
     state: str
     error_code: str | None
+    proposal_ids: list[UUID] | None = None
 
 
 def service(request: Request) -> AgentProposalService:
@@ -66,8 +68,25 @@ def service(request: Request) -> AgentProposalService:
     return AgentProposalService(request.app.state.workspace, request.app.state.settings)
 
 
+def _proposal_ids(job: Job) -> list[UUID]:
+    if job.state != "complete" or job.result_json is None:
+        return []
+    raw = job.result_json.get("proposal_ids")
+    if not isinstance(raw, list):
+        raise VeridirError("REPORT_IDENTITY_CONFLICT", "Agent proposal result is invalid")
+    if not all(isinstance(item, str) for item in raw):
+        raise VeridirError("REPORT_IDENTITY_CONFLICT", "Agent proposal result is invalid")
+    try:
+        return [UUID(item) for item in raw]
+    except (ValueError, TypeError) as exc:
+        raise VeridirError("REPORT_IDENTITY_CONFLICT", "Agent proposal result is invalid") from exc
+
+
 def _job(job: Job) -> AgentJobResponse:
-    return AgentJobResponse(job_id=job.id, state=job.state, error_code=job.error_code)
+    ids = _proposal_ids(job) if job.kind == "agent_proposal" and job.state == "complete" else []
+    return AgentJobResponse(
+        job_id=job.id, state=job.state, error_code=job.error_code, proposal_ids=ids or None
+    )
 
 
 def _validate_scope(body: AgentPreviewRequest) -> LiteralQuery | None:
@@ -137,6 +156,17 @@ async def approve_preview(
     return _job(job)
 
 
+@api_router.get("/v1/agent-jobs/{job_id}", response_model=AgentJobResponse)
+async def get_agent_job(request: Request, job_id: UUID, principal: Principal) -> AgentJobResponse:
+    assert principal == "local"
+    from veridir.jobs import JobQueue
+
+    job = await asyncio.to_thread(JobQueue(request.app.state.workspace).get, job_id)
+    if job.kind != "agent_proposal":
+        raise VeridirError("JOB_NOT_FOUND", "Job does not exist")
+    return _job(job)
+
+
 @api_router.get("/v1/investigation-proposals/{proposal_id}", response_model=ProposalRecord)
 async def get_proposal(request: Request, proposal_id: UUID, principal: Principal) -> ProposalRecord:
     assert principal == "local"
@@ -156,16 +186,9 @@ async def decide_proposal(
     assert principal == "local"
     validate_key(key)
     assert key is not None
-    payload = {"proposal_id": str(proposal_id), "decision": body.decision}
-    replay = idempotent_response(request.app.state.workspace, "agent.decision", key, payload)
-    if replay is None:
-        await asyncio.to_thread(service(request).decide, proposal_id, body.decision, actor="local")
-        from veridir.reviews import claim_idempotency
-
-        with request.app.state.workspace.store.transaction() as connection:
-            result = service(request).get(proposal_id).model_dump(mode="json")
-            claim_idempotency(connection, "agent.decision", key, payload, str(proposal_id), result)
-    return await asyncio.to_thread(service(request).get, proposal_id)
+    return await asyncio.to_thread(
+        service(request).decide, proposal_id, body.decision, actor="local", key=key
+    )
 
 
 @api_router.post(
@@ -226,6 +249,8 @@ async def ui_context(request: Request, preview_id: UUID, offset: int = 0) -> HTM
         request,
         "proposal_preview.html",
         preview=record,
+        question=first.question,
+        query=first.query,
         slices=slices,
         case_id=record.case_id,
         snapshot_id=record.snapshot_id,
@@ -237,7 +262,9 @@ async def ui_context(request: Request, preview_id: UUID, offset: int = 0) -> HTM
     "/ui/cases/{case_id}/snapshots/{snapshot_id}/investigation-proposals/approve",
     response_class=HTMLResponse,
 )
-async def ui_approve(request: Request, case_id: UUID, snapshot_id: str) -> HTMLResponse:
+async def ui_approve(
+    request: Request, case_id: UUID, snapshot_id: str
+) -> Response:
     form = await _form(request)
     await _mutation(request, form)
     preview_id = UUID(str(form["preview_id"]))
@@ -251,7 +278,16 @@ async def ui_approve(request: Request, case_id: UUID, snapshot_id: str) -> HTMLR
         )
     except VeridirError as exc:
         return _render(request, "error.html", 409, error=_message(exc.code))
-    return _render(request, "proposal_job.html", job=job)
+    return RedirectResponse(f"/ui/agent-jobs/{job.id}", status_code=303)
+
+
+@agent_ui_router.get("/ui/agent-jobs/{job_id}", response_class=HTMLResponse)
+async def ui_agent_job(request: Request, job_id: UUID) -> HTMLResponse:
+    ui_session(request)
+    from veridir.jobs import JobQueue
+
+    job = JobQueue(request.app.state.workspace).get(job_id)
+    return _render(request, "proposal_job.html", job=job, proposal_ids=_proposal_ids(job))
 
 
 @agent_ui_router.get("/ui/investigation-proposals/{proposal_id}", response_class=HTMLResponse)
@@ -270,7 +306,7 @@ async def ui_verify(
     form = await _form(request)
     await _mutation(request, form)
     job = service(request).verify(proposal_id, key=str(form["idempotency_key"]))
-    return _render(request, "proposal_job.html", job=job)
+    return _render(request, "proposal_job.html", job=job, proposal_ids=[])
 
 
 router = api_router

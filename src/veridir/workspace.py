@@ -1165,6 +1165,7 @@ class Workspace:
             state = "degraded" if report.status else "complete"
             result = {"run_id": str(expected_run_id), "state": state}
             with self.store.transaction() as connection:
+                job = self._row_at(connection, job_id)
                 changed = connection.execute(
                     "UPDATE jobs SET state=?,result_json=?,error_code=NULL,"
                     "version=version+1,updated_at=? "
@@ -1200,6 +1201,15 @@ class Workspace:
                 )
                 if run_change.rowcount != 1:
                     raise VeridirError("JOB_OWNERSHIP_LOST", "Run commit identity changed")
+                candidate_id = job.input_json.get("candidate_id")
+                if candidate_id is not None:
+                    settle_candidate_report(
+                        connection,
+                        UUID(candidate_id),
+                        expected_run_id,
+                        actual["claims"][0],
+                        candidate_digest=job.input_json["candidate_digest"],
+                    )
                 connection.execute(
                     "UPDATE idempotency SET response_json=? WHERE resource_id=?",
                     (canonical_bytes(result).decode(), str(job_id)),
@@ -1289,6 +1299,15 @@ class Workspace:
                     str(job.resource_id),
                 ),
             )
+            candidate_id = job.input_json.get("candidate_id")
+            if candidate_id is not None:
+                settle_candidate_report(
+                    connection,
+                    UUID(candidate_id),
+                    job.resource_id,
+                    report["claims"][0],
+                    candidate_digest=job.input_json["candidate_digest"],
+                )
             connection.execute(
                 "UPDATE idempotency SET response_json=? WHERE resource_id=?",
                 (canonical_bytes(result).decode(), str(job.id)),
@@ -1406,6 +1425,48 @@ class Workspace:
             bundle.close()
         finally:
             self.assert_snapshot_current(ref)
+
+
+def settle_candidate_report(
+    connection: sqlite3.Connection,
+    proposal_id: UUID,
+    run_id: UUID,
+    evaluation: dict[str, Any],
+    *,
+    candidate_digest: str | None,
+) -> None:
+    from veridir.canonical import canonical_bytes
+    from veridir.models import Claim, ClaimEvaluation
+
+    parsed = ClaimEvaluation.model_validate(evaluation)
+    row = connection.execute("SELECT * FROM proposals WHERE id=?", (str(proposal_id),)).fetchone()
+    if row is None:
+        raise VeridirError("REPORT_IDENTITY_CONFLICT", "Candidate proposal is missing")
+    candidate = Claim.model_validate(loads_value(row["candidate_claim_json"]))
+    evaluation_id = (
+        "sha256:"
+        + hashlib.sha256(
+            f"{run_id}\nclaim\n".encode() + canonical_bytes(parsed.model_dump(mode="json"))
+        ).hexdigest()
+    )
+    if (
+        parsed.claim_id != candidate.claim_id
+        or candidate_digest is not None
+        and row["candidate_digest"] != candidate_digest
+    ):
+        raise VeridirError("REPORT_IDENTITY_CONFLICT", "Candidate proposal identity differs")
+    if row["state"] == "approved":
+        connection.execute(
+            "UPDATE proposals SET state=?,evaluation_id=?,evaluation_status='complete',"
+            "associated_run_id=?,updated_at=? WHERE id=? AND state='approved'",
+            (parsed.verdict, evaluation_id, str(run_id), _timestamp(), str(proposal_id)),
+        )
+    elif (
+        row["associated_run_id"] != str(run_id)
+        or row["evaluation_id"] != evaluation_id
+        or row["state"] != parsed.verdict
+    ):
+        raise VeridirError("REPORT_IDENTITY_CONFLICT", "Candidate settlement identity differs")
 
 
 def _validate_snapshot_windows(window: Any, source: Any) -> None:

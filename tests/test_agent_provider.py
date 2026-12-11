@@ -178,6 +178,56 @@ def completed_replay(service: AgentProposalService, preview_id, context_digest: 
     return service.approve(preview_id, context_digest, key=key)
 
 
+def test_cancelled_agent_job_never_dispatches_saved_provider_body(tmp_path: Path) -> None:
+    store, ref, settings = workspace(tmp_path)
+    calls: list[int] = []
+    service = AgentProposalService(
+        store, settings, transport=transport_for({"proposals": [hypothesis()]}, [], calls)
+    )
+    preview = service.preview(ref, query=LiteralQuery(text=QUOTE), key="preview-key-000001")
+    queued = service.approve(preview.preview_id, preview.context_digest, key="approval-key-0001")
+    queue = JobQueue(store)
+    queue.agent_executor = lambda queue, current: execute_agent_job(queue, current, service)
+    assert queue.cancel(queued.id).state == "cancelled"
+    claimed = queue.claim_next()
+    assert claimed is None
+    assert calls == []
+
+
+def test_cancel_requested_agent_job_stops_before_dispatch(tmp_path: Path) -> None:
+    store, ref, settings = workspace(tmp_path)
+    calls: list[int] = []
+    service = AgentProposalService(
+        store, settings, transport=transport_for({"proposals": [hypothesis()]}, [], calls)
+    )
+    preview = service.preview(ref, query=LiteralQuery(text=QUOTE), key="preview-key-000001")
+    queued = service.approve(preview.preview_id, preview.context_digest, key="approval-key-0001")
+    queue = JobQueue(store)
+    queue.agent_executor = lambda queue, current: execute_agent_job(queue, current, service)
+    claimed = queue.claim_next()
+    with store.store.transaction() as connection:
+        connection.execute("UPDATE jobs SET cancel_requested=1 WHERE id=?", (str(queued.id),))
+    cancelled = queue.execute(claimed)
+    assert cancelled.state == "cancelled"
+    assert calls == []
+    with store.store.connect() as connection:
+        assert connection.execute("SELECT count(*) FROM proposals").fetchone()[0] == 0
+
+
+def test_completed_agent_job_exposes_proposal_ids(tmp_path: Path) -> None:
+    from veridir.web.agent_routes import _job
+
+    store, ref, settings = workspace(tmp_path)
+    service = AgentProposalService(
+        store, settings, transport=transport_for({"proposals": [hypothesis()]}, [], [])
+    )
+    preview = service.preview(ref, query=LiteralQuery(text=QUOTE), key="preview-key-000001")
+    completed = run_once(service, preview.preview_id, preview.context_digest)
+    response = _job(completed)
+    assert response.proposal_ids is not None and len(response.proposal_ids) == 1
+    assert service.get(response.proposal_ids[0]).draft.summary == hypothesis()["summary"]
+
+
 def test_changed_origin_key_and_malformed_output_are_distinct(tmp_path: Path) -> None:
     store, ref, settings = workspace(tmp_path)
     service = AgentProposalService(store, settings)

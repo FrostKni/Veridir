@@ -10,6 +10,18 @@
   <dt>Proposal schema</dt><dd>veridir.proposal/1</dd>
   <dt>Request size</dt><dd>{{ preview.context_bytes }} bytes</dd>
 </dl>
+<h2>Saved request scope</h2>
+{% if question %}
+<p>Stored question <code>{{ question.id }}</code>: {{ question.text }}</p>
+{% else %}<p>No stored question selected.</p>{% endif %}
+{% if query %}
+<dl>
+  <dt>Literal query</dt><dd><code>{{ query.text }}</code></dd>
+  <dt>Case sensitive</dt><dd>{{ 'Yes' if query.case_sensitive else 'No' }}</dd>
+  <dt>Selected source IDs</dt>
+  <dd>{{ query.source_ids|join(', ') if query.source_ids is not none else 'All stored sources' }}</dd>
+</dl>
+{% else %}<p>No literal query selected.</p>{% endif %}
 <h2>Exact disclosed evidence</h2>
 {% for slice in slices %}
 <section aria-labelledby="window-{{ slice.source_id }}-{{ slice.window_id }}">

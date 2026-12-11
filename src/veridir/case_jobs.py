@@ -41,7 +41,7 @@ def _cancel(queue: JobQueue, job: Job) -> Job:
         changed = connection.execute(
             "UPDATE jobs SET state='cancelled',version=version+1,updated_at=? "
             "WHERE id=? AND worker_id=? AND version=? AND cancel_requested=1 "
-            "AND state IN ('running','cancel_requested')",
+            "AND state IN ('queued','running','cancel_requested')",
             (_now(), str(job.id), queue.worker_id, job.version),
         )
         if changed.rowcount != 1:
@@ -160,11 +160,4 @@ def _publish(queue: JobQueue, job: Job, report: SubmittedReport) -> Job:
         report=report,
         path=path,
     )
-    candidate_id = published.input_json.get("candidate_id")
-    if candidate_id is not None:
-        from uuid import UUID
-
-        if queue.agent_service is None:
-            raise VeridirError("AGENT_UNAVAILABLE", "Candidate settlement is not configured")
-        queue.agent_service.settle_verification(UUID(candidate_id), published.resource_id)
     return committed
