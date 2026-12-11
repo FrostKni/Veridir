@@ -1,0 +1,760 @@
+from __future__ import annotations
+
+import hashlib
+import os
+import shutil
+import sqlite3
+import stat
+import sys
+import tempfile
+from collections.abc import Iterator
+from contextlib import contextmanager
+from dataclasses import dataclass
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Any
+from uuid import UUID, uuid4
+
+from pydantic import Field, ValidationError
+
+from veridir import __version__
+from veridir.canonical import canonical_bytes, digest
+from veridir.clock import format_timestamp
+from veridir.errors import VeridirError
+from veridir.manifest import CaseManifest, bind_manifest
+from veridir.models import CaseBundle, StrictModel
+from veridir.mulder import iter_windows, load_case, stable_file_fingerprint
+from veridir.output import _open_chain
+from veridir.providers.manual import ManualProvider
+from veridir.store import Store
+from veridir.strict_json import loads_value
+
+_MIB = 1024 * 1024
+_LIMITS = {"case.db": 1024 * _MIB, "audit.jsonl": 256 * _MIB}
+_OPTIONAL_LIMIT = 256 * _MIB
+_NETWORK_FS = {
+    0x00006969,  # NFS
+    0x0000FF19,  # SMB2
+    0xFE534D42,  # CIFS
+    0x002F002F,  # CIFS魔数 on older kernels
+    0x01161970,  # GFS
+    0x013111A8,  # GPFS
+    0x73757245,  # Ceph
+    0x00C36400,  # Ceph older value
+    0x064977A0,  # OCFS2
+    0x24051905,  # 9P
+    0x65735546,  # FUSE could be local; inspected by subtype below
+}
+
+
+class SnapshotRef(StrictModel):
+    case_id: UUID
+    snapshot_id: str = Field(pattern=r"^sha256:[0-9a-f]{64}$")
+
+
+class CaseRegistration(StrictModel):
+    case_id: UUID
+    snapshot_id: str
+
+
+@dataclass(frozen=True)
+class SnapshotContext:
+    ref: SnapshotRef
+    bundle: CaseBundle
+    manifest: CaseManifest | None
+    manifest_hash: str | None
+    claims_bytes: bytes | None
+
+    @property
+    def snapshot_id(self) -> str:
+        return self.ref.snapshot_id
+
+
+@dataclass(frozen=True)
+class _StoredSnapshot:
+    path: Path
+    database_sha256: str
+    audit_sha256: str
+    claims_sha256: str | None
+    manifest_sha256: str | None
+    artifacts: dict[str, str]
+
+
+def _timestamp() -> str:
+    return format_timestamp(datetime.now(UTC))
+
+
+def _filesystem_is_network(path: Path) -> bool:
+    if not hasattr(os, "statvfs"):
+        return False
+    os.statvfs(path)
+    # Linux statvfs does not expose f_type; probe it without changing the filesystem.
+    try:
+        import ctypes
+
+        buffer = ctypes.create_string_buffer(4096)
+        libc = ctypes.CDLL(None, use_errno=True)
+        result = libc.statfs(os.fsencode(path), buffer)
+        if result != 0:
+            raise OSError(ctypes.get_errno(), "statfs failed")
+        magic = int.from_bytes(buffer.raw[:8], byteorder=sys.byteorder, signed=True)
+        return magic in _NETWORK_FS - {0x65735546}
+    except (OSError, AttributeError) as exc:
+        raise VeridirError("WORKSPACE_UNSAFE", "Filesystem locality cannot be verified") from exc
+
+
+def _identity(info: os.stat_result) -> tuple[int, int, int, int, int]:
+    return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns
+
+
+class Workspace:
+    def __init__(self, root: Path, *, operator_root: Path | None = None) -> None:
+        self.root = Path(os.path.abspath(root))
+        if not self.root.is_absolute() or any(
+            part in self.root.parts for part in ("/proc", "/sys", "/dev")
+        ):
+            raise VeridirError("WORKSPACE_UNSAFE", "Workspace location is not supported")
+        if not hasattr(os, "O_NOFOLLOW"):
+            raise VeridirError("WORKSPACE_UNSAFE", "Descriptor-safe storage is unavailable")
+        authorized = operator_root if operator_root is not None else Path.home()
+        if not authorized.is_absolute():
+            raise VeridirError("WORKSPACE_UNSAFE", "Operator root must be absolute")
+        try:
+            if not self.root.is_relative_to(authorized):
+                raise VeridirError("WORKSPACE_UNSAFE", "Workspace is outside its operator root")
+            self.root.mkdir(mode=0o700, parents=True, exist_ok=True)
+            fd, _ = _open_chain(self.root)
+        except VeridirError as exc:
+            raise VeridirError("WORKSPACE_UNSAFE", "Workspace path is unsafe") from exc
+        except OSError as exc:
+            raise VeridirError("WORKSPACE_UNSAFE", "Workspace cannot be created") from exc
+        os.close(fd)
+        info = self.root.stat(follow_symlinks=False)
+        if (
+            not stat.S_ISDIR(info.st_mode)
+            or info.st_uid != os.getuid()
+            or info.st_mode & 0o777 != 0o700
+        ):
+            raise VeridirError("WORKSPACE_UNSAFE", "Workspace must be private and local")
+        try:
+            network = _filesystem_is_network(self.root)
+        except (OSError, VeridirError) as exc:
+            raise VeridirError(
+                "WORKSPACE_UNSAFE", "Filesystem locality cannot be verified"
+            ) from exc
+        if network:
+            raise VeridirError("WORKSPACE_UNSAFE", "Workspace must be on a local filesystem")
+        for name in (
+            "snapshots",
+            "runs",
+            "previews",
+            "comparisons",
+            "benchmarks",
+            "jobs",
+            "tmp",
+        ):
+            path = self.root / name
+            try:
+                path.mkdir(mode=0o700, exist_ok=True)
+                path_fd, _ = _open_chain(path)
+                info = os.fstat(path_fd)
+            except (OSError, VeridirError) as exc:
+                raise VeridirError("WORKSPACE_UNSAFE", "Workspace resource path is unsafe") from exc
+            finally:
+                if "path_fd" in locals():
+                    os.close(path_fd)
+            if (
+                not stat.S_ISDIR(info.st_mode)
+                or info.st_uid != os.getuid()
+                or info.st_mode & 0o777 != 0o700
+            ):
+                raise VeridirError(
+                    "WORKSPACE_UNSAFE", "Workspace resource directory is not private"
+                )
+        self.store = Store(self.root)
+        self._write_json(
+            self.root / "config.json", {"schema": "veridir.workspace/1"}, overwrite=True
+        )
+        lock_fd = os.open(
+            self.root / "control.lock",
+            os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW,
+            0o600,
+        )
+        try:
+            info = os.fstat(lock_fd)
+            if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid():
+                raise VeridirError("WORKSPACE_UNSAFE", "Control lock is not a normal file")
+            os.fchmod(lock_fd, 0o600)
+            import fcntl
+
+            fcntl.flock(lock_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except (OSError, VeridirError) as exc:
+            os.close(lock_fd)
+            if isinstance(exc, VeridirError):
+                raise
+            raise VeridirError("WORKSPACE_LOCKED", "Workspace is already in use") from exc
+        self.control_lock = lock_fd
+
+    def close(self) -> None:
+        if hasattr(self, "control_lock"):
+            os.close(self.control_lock)
+            del self.control_lock
+
+    def __enter__(self) -> Workspace:
+        return self
+
+    def __exit__(self, *_args: object) -> None:
+        self.close()
+
+    def _source(self, path: Path | None, *, required: bool) -> Path | None:
+        if path is None:
+            if required:
+                raise VeridirError("INPUT_NOT_FOUND", "Required source input is absent")
+            return None
+        candidate = Path(os.path.abspath(path))
+        if (
+            not Path(path).is_absolute()
+            or candidate.is_relative_to(self.root)
+            or any(candidate.is_relative_to(Path(item)) for item in ("/proc", "/sys", "/dev"))
+        ):
+            raise VeridirError("INPUT_UNSAFE", "Source input location is not allowed")
+        try:
+            parent, _ = _open_chain(candidate.parent)
+            parent_info = os.fstat(parent)
+            os.close(parent)
+            info = candidate.stat(follow_symlinks=False)
+        except FileNotFoundError as exc:
+            raise VeridirError("INPUT_NOT_FOUND", "Source input not found") from exc
+        except (OSError, VeridirError) as exc:
+            raise VeridirError("INPUT_UNSAFE", "Source input path is unsafe") from exc
+        if (
+            not stat.S_ISREG(info.st_mode)
+            or not stat.S_ISDIR(parent_info.st_mode)
+            or parent_info.st_uid != os.getuid()
+            or info.st_uid != os.getuid()
+            or info.st_nlink != 1
+            or _filesystem_is_network(candidate.parent)
+        ):
+            raise VeridirError("INPUT_UNSAFE", "Source must be a normal local file")
+        return candidate
+
+    def _read(self, path: Path, *, limit: int) -> bytes:
+        flags = os.O_RDONLY | os.O_NOFOLLOW
+        try:
+            fd = os.open(path, flags)
+        except OSError as exc:
+            raise VeridirError("INPUT_CHANGED", "Archived artifact cannot be opened") from exc
+        try:
+            before = os.fstat(fd)
+            if (
+                not stat.S_ISREG(before.st_mode)
+                or before.st_uid != os.getuid()
+                or before.st_nlink != 1
+                or before.st_size > limit
+            ):
+                raise VeridirError("INPUT_CHANGED", "Archived artifact is unsafe")
+            chunks: list[bytes] = []
+            while block := os.read(fd, _MIB):
+                chunks.append(block)
+            after = os.fstat(fd)
+            if _identity(before) != _identity(after):
+                raise VeridirError("INPUT_CHANGED", "Archived artifact changed while reading")
+            return b"".join(chunks)
+        finally:
+            os.close(fd)
+
+    def _write_json(self, path: Path, value: Any, *, overwrite: bool = False) -> None:
+        flags = os.O_WRONLY | os.O_CREAT | os.O_NOFOLLOW | (0 if overwrite else os.O_EXCL)
+        try:
+            fd = os.open(path, flags, 0o600)
+        except OSError as exc:
+            raise VeridirError("WORKSPACE_UNSAFE", "Workspace file is unsafe") from exc
+        try:
+            os.ftruncate(fd, 0)
+            os.fchmod(fd, 0o600)
+            os.write(fd, canonical_bytes(value) + b"\n")
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+
+    def _copy(self, source: Path, destination: Path, limit: int) -> dict[str, Any]:
+        try:
+            source_fd = os.open(source, os.O_RDONLY | os.O_NOFOLLOW)
+        except OSError as exc:
+            raise VeridirError("INPUT_UNREADABLE", "Source input cannot be opened") from exc
+        try:
+            before = os.fstat(source_fd)
+            if not stat.S_ISREG(before.st_mode) or before.st_nlink != 1:
+                raise VeridirError("INPUT_UNSAFE", "Source is not a normal file")
+            if before.st_size > limit:
+                raise VeridirError("SNAPSHOT_LIMIT_EXCEEDED", "Snapshot input exceeds size bound")
+            output = os.open(
+                destination, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600
+            )
+            hasher = hashlib.sha256()
+            try:
+                while block := os.read(source_fd, _MIB):
+                    hasher.update(block)
+                    view = memoryview(block)
+                    while view:
+                        view = view[os.write(output, view) :]
+                os.fsync(output)
+                info = os.fstat(output)
+                if info.st_nlink != 1 or info.st_size != before.st_size:
+                    raise VeridirError("INPUT_UNSAFE", "Snapshot copy is not a normal file")
+            finally:
+                os.close(output)
+            after = os.fstat(source_fd)
+            if _identity(before) != _identity(after):
+                raise VeridirError("INPUT_CHANGED", "Source changed while being copied")
+            return {
+                "sha256": hasher.hexdigest(),
+                "size": before.st_size,
+                "identity": list(_identity(before)),
+            }
+        finally:
+            os.close(source_fd)
+
+    def _row(self, ref: SnapshotRef) -> _StoredSnapshot:
+        connection = self.store.connect()
+        try:
+            row = connection.execute(
+                "SELECT * FROM snapshots WHERE case_id=? AND id=?",
+                (str(ref.case_id), ref.snapshot_id),
+            ).fetchone()
+        finally:
+            connection.close()
+        if row is None:
+            raise VeridirError("SNAPSHOT_NOT_FOUND", "Snapshot does not belong to this case")
+        path = self.root / "snapshots" / str(ref.case_id) / ref.snapshot_id.removeprefix("sha256:")
+        artifacts = loads_value(row["artifacts_sha256_json"])
+        if not isinstance(artifacts, dict) or not all(
+            isinstance(key, str) and isinstance(value, str) for key, value in artifacts.items()
+        ):
+            raise VeridirError("INPUT_CHANGED", "Snapshot artifact metadata is invalid")
+        return _StoredSnapshot(
+            path=path,
+            database_sha256=row["database_sha256"],
+            audit_sha256=row["audit_sha256"],
+            claims_sha256=row["claims_sha256"],
+            manifest_sha256=row["manifest_sha256"],
+            artifacts=artifacts,
+        )
+
+    def _file_digest(self, directory: int, name: str) -> str:
+        try:
+            fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW, dir_fd=directory)
+        except OSError as exc:
+            raise VeridirError("INPUT_CHANGED", "Snapshot artifact is missing") from exc
+        try:
+            before = os.fstat(fd)
+            if (
+                not stat.S_ISREG(before.st_mode)
+                or before.st_uid != os.getuid()
+                or before.st_nlink != 1
+                or before.st_mode & 0o777 != 0o600
+            ):
+                raise VeridirError("INPUT_CHANGED", "Snapshot artifact permissions changed")
+            hasher = hashlib.sha256()
+            while block := os.read(fd, _MIB):
+                hasher.update(block)
+            if _identity(before) != _identity(os.fstat(fd)):
+                raise VeridirError("INPUT_CHANGED", "Snapshot artifact changed during hashing")
+            return hasher.hexdigest()
+        finally:
+            os.close(fd)
+
+    def assert_snapshot_current(self, ref: SnapshotRef) -> None:
+        stored = self._row(ref)
+        try:
+            case_fd, _ = _open_chain(stored.path.parent)
+            try:
+                directory = os.open(
+                    stored.path.name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=case_fd
+                )
+                info = os.fstat(directory)
+                if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid():
+                    raise VeridirError("INPUT_CHANGED", "Snapshot directory is unsafe")
+            finally:
+                os.close(case_fd)
+        except VeridirError as exc:
+            if exc.code == "INPUT_CHANGED":
+                raise
+            raise VeridirError("INPUT_CHANGED", "Snapshot directory changed") from exc
+        except OSError as exc:
+            raise VeridirError("INPUT_CHANGED", "Snapshot directory cannot be opened") from exc
+        try:
+            names = os.listdir(directory)
+            expected = set(stored.artifacts)
+            actual = {name for name in names if name not in {"case.db-wal", "case.db-shm"}}
+            if actual != expected or any(name in names for name in ("case.db-wal", "case.db-shm")):
+                raise VeridirError("INPUT_CHANGED", "Snapshot contents differ from registration")
+            for name, expected_hash in stored.artifacts.items():
+                if self._file_digest(directory, name) != expected_hash:
+                    raise VeridirError("INPUT_CHANGED", "Snapshot artifact digest differs")
+            input_data = self._read(stored.path / "input.json", limit=_MIB)
+            descriptor = loads_value(input_data.decode())
+            if descriptor.get("schema") != "veridir.snapshot-input/1":
+                raise VeridirError("INPUT_CHANGED", "Snapshot descriptor is invalid")
+            for name in ("claims.json", "manifest.json", "portable-manifest.json"):
+                present = name in stored.artifacts
+                if descriptor["artifacts"][name]["present"] is not present:
+                    raise VeridirError("INPUT_CHANGED", "Snapshot optional artifact changed")
+        except (KeyError, TypeError, UnicodeError, VeridirError) as exc:
+            if isinstance(exc, VeridirError) and exc.code == "INPUT_CHANGED":
+                raise
+            raise VeridirError("INPUT_CHANGED", "Snapshot descriptor is invalid") from exc
+        finally:
+            os.close(directory)
+
+    def _capture_database(self, source: Path, destination: Path) -> None:
+        if self._source(source, required=True) is None:
+            raise AssertionError("required database checked")
+        size = source.stat(follow_symlinks=False).st_size
+        if size > _LIMITS["case.db"]:
+            raise VeridirError("SNAPSHOT_LIMIT_EXCEEDED", "Database exceeds snapshot size bound")
+        before_hash, before_identity = stable_file_fingerprint(source)
+        # A live SQLite reader/backup can mutate WAL/shared-memory headers. Decline
+        # this unsafe capture before opening the source instead of editing evidence.
+        wal = Path(str(source) + "-wal")
+        if wal.exists() and wal.stat(follow_symlinks=False).st_size > 0:
+            raise VeridirError(
+                "SNAPSHOT_CAPTURE_UNAVAILABLE", "Quiesce committed WAL before registration"
+            )
+        try:
+            uri = source.as_uri().replace("?", "%3f").replace("#", "%23") + "?mode=ro"
+            original = sqlite3.connect(uri, uri=True, timeout=5)
+            original.execute("PRAGMA query_only=ON")
+            try:
+                backup = sqlite3.connect(destination)
+                try:
+                    original.backup(backup)
+                finally:
+                    backup.close()
+            finally:
+                original.close()
+            os.chmod(destination, 0o600)
+            normalized = sqlite3.connect(destination)
+            try:
+                normalized.execute("PRAGMA journal_mode=DELETE").fetchone()
+                normalized.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+                normalized.close()
+            except BaseException:
+                normalized.close()
+                raise
+            for suffix in ("-wal", "-shm"):
+                sidecar = Path(str(destination) + suffix)
+                if sidecar.exists():
+                    sidecar.unlink()
+        except sqlite3.Error as exc:
+            raise VeridirError("SNAPSHOT_CAPTURE_UNAVAILABLE", "Database capture failed") from exc
+        after_hash, after_identity = stable_file_fingerprint(source)
+        if before_hash != after_hash or before_identity != after_identity:
+            raise VeridirError("INPUT_CHANGED", "Database capture changed its source")
+        info = destination.stat(follow_symlinks=False)
+        if (
+            not stat.S_ISREG(info.st_mode)
+            or info.st_nlink != 1
+            or info.st_size > _LIMITS["case.db"]
+        ):
+            raise VeridirError("SNAPSHOT_LIMIT_EXCEEDED", "Captured database exceeds size bound")
+
+    def register_case(
+        self,
+        label: str,
+        case_db: Path,
+        audit_jsonl: Path,
+        claims: Path | None = None,
+        manifest: Path | None = None,
+    ) -> CaseRegistration:
+        if not isinstance(label, str) or not label or len(label) > 200:
+            raise VeridirError("INPUT_SCHEMA_ERROR", "Case label must be 1-200 characters")
+        sources = {
+            "case.db": self._source(case_db, required=True),
+            "audit.jsonl": self._source(audit_jsonl, required=True),
+            "claims.json": self._source(claims, required=False),
+            "manifest.json": self._source(manifest, required=False),
+        }
+        fingerprints: dict[str, Any] = {}
+        for name, path in sources.items():
+            if path is None:
+                continue
+            limit = _LIMITS.get(name, _OPTIONAL_LIMIT)
+            size = path.stat(follow_symlinks=False).st_size
+            if size > limit:
+                raise VeridirError("SNAPSHOT_LIMIT_EXCEEDED", "Snapshot input exceeds size bound")
+            source_hash, stamp = stable_file_fingerprint(path)
+            fingerprints[name] = {"sha256": source_hash, "identity": list(stamp)}
+        original_manifest: CaseManifest | None = None
+        original_manifest_bytes: bytes | None = None
+        if sources["manifest.json"] is not None:
+            original_manifest_bytes = self._read(sources["manifest.json"], limit=_OPTIONAL_LIMIT)
+            try:
+                loads_value(original_manifest_bytes.decode())
+                original_manifest = CaseManifest.model_validate_json(
+                    original_manifest_bytes.decode(), by_alias=True
+                )
+            except (UnicodeError, ValidationError, VeridirError) as exc:
+                raise VeridirError(
+                    "MANIFEST_SCHEMA_ERROR", "Invalid case coverage manifest"
+                ) from exc
+
+        staging = Path(tempfile.mkdtemp(prefix=".register-", dir=self.root / "tmp"))
+        final: Path | None = None
+        published = False
+        committed = False
+        try:
+            database_source = sources["case.db"]
+            assert database_source is not None
+            self._capture_database(database_source, staging / "case.db")
+            for name in ("audit.jsonl", "claims.json", "manifest.json"):
+                source = sources[name]
+                if source is not None:
+                    self._copy(source, staging / name, _LIMITS.get(name, _OPTIONAL_LIMIT))
+            db_hash = self._file_digest_checked(staging / "case.db")
+            audit_hash = self._file_digest_checked(staging / "audit.jsonl")
+            if original_manifest is not None:
+                if original_manifest.case_db_sha256 not in {
+                    None,
+                    db_hash,
+                } or original_manifest.audit_sha256 not in {None, audit_hash}:
+                    raise VeridirError(
+                        "SNAPSHOT_MANIFEST_STALE", "Manifest does not match source inputs"
+                    )
+            bundle = load_case(staging / "case.db", staging / "audit.jsonl")
+            try:
+                portable_manifest = (
+                    original_manifest.model_copy(
+                        update={
+                            "case_db_sha256": db_hash,
+                            "audit_sha256": audit_hash,
+                            "evidence_roots": [],
+                        }
+                    )
+                    if original_manifest is not None
+                    else None
+                )
+                bound = bind_manifest(portable_manifest, bundle)
+                for window in iter_windows(bundle, list(bundle.sources)):
+                    _validate_snapshot_windows(window, bundle.sources[window.source_id])
+                from veridir.mulder import assert_input_unchanged
+
+                assert_input_unchanged(bundle, verify_bytes=True)
+                ManualProvider.from_path(sources["claims.json"] and staging / "claims.json", bundle)
+                if bundle.case_db_sha256 != db_hash or bundle.audit_sha256 != audit_hash:
+                    raise VeridirError("INPUT_CHANGED", "Captured input hashes changed")
+            finally:
+                bundle.close()
+            claims_hash = (
+                self._file_digest_checked(staging / "claims.json")
+                if sources["claims.json"] is not None
+                else None
+            )
+            manifest_hash = (
+                self._file_digest_checked(staging / "manifest.json")
+                if sources["manifest.json"] is not None
+                else None
+            )
+            if bound is not None:
+                self._write_json(
+                    staging / "portable-manifest.json",
+                    bound.model_dump(by_alias=True, mode="json"),
+                )
+            snapshot_id = "sha256:" + digest(
+                {
+                    "schema": "veridir.snapshot/1",
+                    "database_sha256": db_hash,
+                    "audit_sha256": audit_hash,
+                    "claims_sha256": claims_hash,
+                    "manifest_sha256": manifest_hash,
+                }
+            )
+            created_at = _timestamp()
+            descriptor: dict[str, Any] = {
+                "schema": "veridir.snapshot-input/1",
+                "mulder_case_id": bundle.case_id,
+                "label": label,
+                "registered_at": created_at,
+                "tool_version": __version__,
+                "sources": {
+                    name: {
+                        "source": fingerprints[name],
+                        "stored_sha256": self._file_digest_checked(staging / name),
+                    }
+                    if name in fingerprints
+                    else None
+                    for name in sources
+                },
+                "artifacts": {
+                    name: {"present": (staging / name).exists()}
+                    for name in (
+                        "case.db",
+                        "audit.jsonl",
+                        "claims.json",
+                        "manifest.json",
+                        "portable-manifest.json",
+                    )
+                },
+            }
+            self._write_json(staging / "input.json", descriptor)
+            readback = loads_value((staging / "input.json").read_text())
+            if readback != descriptor:
+                raise VeridirError("INPUT_CHANGED", "Snapshot descriptor readback failed")
+            for name, path in sources.items():
+                if path is None:
+                    continue
+                current_hash, current_identity = stable_file_fingerprint(path)
+                source = descriptor["sources"][name]["source"]
+                if source["sha256"] != current_hash or source["identity"] != list(current_identity):
+                    raise VeridirError("INPUT_CHANGED", "Source changed during registration")
+            portable_hash = (
+                self._file_digest_checked(staging / "portable-manifest.json")
+                if bound is not None
+                else None
+            )
+            artifacts = {
+                name: self._file_digest_checked(staging / name)
+                for name in (
+                    "case.db",
+                    "audit.jsonl",
+                    "claims.json",
+                    "manifest.json",
+                    "portable-manifest.json",
+                    "input.json",
+                )
+                if (staging / name).exists()
+            }
+            case_id: UUID | None = None
+            with self.store.transaction() as connection:
+                row = connection.execute(
+                    "SELECT id FROM cases WHERE mulder_case_id=? AND label=?",
+                    (bundle.case_id, label),
+                ).fetchone()
+                case_id = UUID(row["id"]) if row else uuid4()
+                if row is None:
+                    connection.execute(
+                        "INSERT INTO cases(id,mulder_case_id,label,created_at) VALUES (?,?,?,?)",
+                        (str(case_id), bundle.case_id, label, created_at),
+                    )
+                existing = connection.execute(
+                    "SELECT id FROM snapshots WHERE case_id=? AND id=?",
+                    (str(case_id), snapshot_id),
+                ).fetchone()
+                final = self.root / "snapshots" / str(case_id) / snapshot_id.removeprefix("sha256:")
+                if existing is not None:
+                    self.assert_snapshot_current(
+                        SnapshotRef(case_id=case_id, snapshot_id=snapshot_id)
+                    )
+                else:
+                    final.parent.mkdir(mode=0o700, exist_ok=False)
+                    published = True
+                    os.rename(staging, final)
+                    connection.execute(
+                        "INSERT INTO snapshots(case_id,id,database_sha256,audit_sha256,"
+                        "claims_sha256,manifest_sha256,artifacts_sha256_json,created_at) "
+                        "VALUES (?,?,?,?,?,?,?,?)",
+                        (
+                            str(case_id),
+                            snapshot_id,
+                            db_hash,
+                            audit_hash,
+                            claims_hash,
+                            portable_hash,
+                            canonical_bytes(artifacts).decode(),
+                            created_at,
+                        ),
+                    )
+            committed = True
+            return CaseRegistration(case_id=case_id, snapshot_id=snapshot_id)
+        finally:
+            if staging.exists():
+                shutil.rmtree(staging)
+            if published and not committed and final is not None:
+                if final.exists():
+                    shutil.rmtree(final)
+                if final.parent.exists():
+                    final.parent.rmdir()
+
+    def _file_digest_checked(self, path: Path) -> str:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW)
+        try:
+            info = os.fstat(fd)
+            if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+                raise VeridirError("INPUT_UNSAFE", "Input is not a normal file")
+            hasher = hashlib.sha256()
+            while block := os.read(fd, _MIB):
+                hasher.update(block)
+            if _identity(info) != _identity(os.fstat(fd)):
+                raise VeridirError("INPUT_CHANGED", "Input changed during hashing")
+            return hasher.hexdigest()
+        finally:
+            os.close(fd)
+
+    @contextmanager
+    def open_snapshot(self, ref: SnapshotRef) -> Iterator[SnapshotContext]:
+        stored = self._row(ref)
+        self.assert_snapshot_current(ref)
+        bundle = load_case(stored.path / "case.db", stored.path / "audit.jsonl")
+        try:
+            if (
+                bundle.case_db_sha256 != stored.database_sha256
+                or bundle.audit_sha256 != stored.audit_sha256
+            ):
+                raise VeridirError("INPUT_CHANGED", "Opened snapshot differs from its registration")
+            portable = (
+                self._read(stored.path / "portable-manifest.json", limit=_OPTIONAL_LIMIT)
+                if stored.manifest_sha256 is not None
+                else None
+            )
+            if (
+                portable is not None
+                and hashlib.sha256(portable).hexdigest() != stored.manifest_sha256
+            ):
+                raise VeridirError("INPUT_CHANGED", "Portable manifest digest differs")
+            try:
+                if portable is not None:
+                    loads_value(portable.decode())
+                manifest = (
+                    CaseManifest.model_validate_json(portable.decode(), by_alias=True)
+                    if portable is not None
+                    else None
+                )
+                bind_manifest(manifest, bundle)
+            except (UnicodeError, ValidationError, VeridirError) as exc:
+                raise VeridirError("INPUT_CHANGED", "Stored manifest cannot be bound") from exc
+            claims = (
+                self._read(stored.path / "claims.json", limit=_OPTIONAL_LIMIT)
+                if stored.claims_sha256 is not None
+                else None
+            )
+            if claims is not None and hashlib.sha256(claims).hexdigest() != stored.claims_sha256:
+                raise VeridirError("INPUT_CHANGED", "Stored claim digest differs")
+            from veridir.mulder import assert_input_unchanged
+
+            assert_input_unchanged(bundle, verify_bytes=True)
+            yield SnapshotContext(
+                ref=ref,
+                bundle=bundle,
+                manifest=manifest,
+                manifest_hash=stored.manifest_sha256,
+                claims_bytes=claims,
+            )
+        except BaseException:
+            bundle.close()
+            raise
+        else:
+            bundle.close()
+        finally:
+            self.assert_snapshot_current(ref)
+
+
+def _validate_snapshot_windows(window: Any, source: Any) -> None:
+    # Task 5 will share this check with CaseBundle.window and mulder._window.
+    if (
+        isinstance(window.window_id, bool)
+        or window.window_id < 1
+        or window.source_id != source.source_id
+        or not 1 <= window.line_start <= window.line_end <= source.line_count
+        or len(window.raw_text.encode("utf-8")) > 4 * _MIB
+    ):
+        raise VeridirError("INPUT_SCHEMA_ERROR", "Stored window fails structural validation")
