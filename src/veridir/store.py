@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import os
 import sqlite3
+import stat
 from collections.abc import Iterator
 from contextlib import contextmanager
 from datetime import UTC, datetime
@@ -9,6 +10,7 @@ from pathlib import Path
 
 from veridir.clock import format_timestamp
 from veridir.errors import VeridirError
+from veridir.output import _open_chain
 
 SCHEMA_VERSION = 1
 
@@ -17,20 +19,41 @@ class Store:
     def __init__(self, root: Path) -> None:
         self.root = root
         self.path = root / "metadata.sqlite3"
+        self._guard_files()
         self._migrate()
         os.chmod(self.path, 0o600)
-        for suffix in ("-wal", "-shm"):
-            sidecar = Path(str(self.path) + suffix)
-            if sidecar.exists():
-                os.chmod(sidecar, 0o600)
+        self._guard_files()
+
+    def _guard_files(self) -> None:
+        for path in (self.path, Path(str(self.path) + "-wal"), Path(str(self.path) + "-shm")):
+            try:
+                info = path.stat(follow_symlinks=False)
+            except FileNotFoundError:
+                continue
+            if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or info.st_nlink != 1:
+                raise VeridirError(
+                    "WORKSPACE_UNSAFE", "Metadata store is not a private regular file"
+                )
+            os.chmod(path, 0o600)
+        try:
+            parent, _ = _open_chain(self.root)
+        except OSError as exc:
+            raise VeridirError("WORKSPACE_UNSAFE", "Metadata root is unsafe") from exc
+        os.close(parent)
 
     def connect(self) -> sqlite3.Connection:
+        self._guard_files()
         connection = sqlite3.connect(self.path, timeout=5, isolation_level=None)
         connection.row_factory = sqlite3.Row
         connection.execute("PRAGMA foreign_keys=ON")
         connection.execute("PRAGMA busy_timeout=5000")
         connection.execute("PRAGMA synchronous=FULL")
         connection.execute("PRAGMA wal_autocheckpoint=1000")
+        try:
+            self._guard_files()
+        except BaseException:
+            connection.close()
+            raise
         return connection
 
     @contextmanager

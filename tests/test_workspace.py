@@ -7,7 +7,6 @@ from pathlib import Path
 import pytest
 
 from tests.fixture_case import QUOTE, build_tiny_case
-from tests.support import windows_hash
 from veridir.errors import VeridirError
 from veridir.report import build_workspace_report
 from veridir.workspace import SnapshotRef, Workspace
@@ -34,14 +33,17 @@ def test_snapshot_registration_preserves_wal_and_replays_after_source_change(
     source.execute("INSERT INTO windows VALUES (4, 1, 4, 4, NULL, ?)", (marker,))
     source.execute("UPDATE sources SET line_count=line_count+1 WHERE source_id=1")
     source.commit()
-    source.execute("BEGIN IMMEDIATE")
+    texts = [row[0] for row in source.execute("SELECT raw_text FROM windows WHERE source_id=1")]
     source.execute(
-        "UPDATE sources SET windows_hash=? WHERE source_id=1", (windows_hash(paths["case"], 1),)
+        "UPDATE sources SET windows_hash=? WHERE source_id=1",
+        (hashlib.blake2b("".join(texts).encode()).hexdigest(),),
     )
     source.commit()
     assert not paths["case"].read_bytes().endswith(marker.encode())
     assert marker.encode() in Path(str(paths["case"]) + "-wal").read_bytes()
     source.close()
+    with sqlite3.connect(paths["case"]) as normalized:
+        normalized.execute("PRAGMA journal_mode=DELETE")
     original = {path: path.read_bytes() for path in paths.values()}
 
     workspace = Workspace(tmp_path / "home", operator_root=tmp_path)
@@ -362,6 +364,32 @@ def test_context_closes_if_final_freshness_check_fails(tmp_path: Path) -> None:
         live.connection.execute("SELECT 1")
 
 
+@pytest.mark.parametrize(
+    "artifact",
+    [
+        "case.db",
+        "audit.jsonl",
+        "claims.json",
+        "manifest.json",
+        "portable-manifest.json",
+        "input.json",
+    ],
+)
+def test_every_artifact_mutation_during_report_stops_and_closes(
+    tmp_path: Path, artifact: str
+) -> None:
+    workspace, ref, directory = _register(tmp_path)
+    live = None
+    with pytest.raises(VeridirError, match="INPUT_CHANGED"):
+        with workspace.open_snapshot(ref) as context:
+            live = context.bundle
+            (directory / artifact).write_bytes((directory / artifact).read_bytes() + b"mutation")
+            build_workspace_report(workspace, ref, counterfactual=False, run_id="tamper")
+    assert live is not None
+    with pytest.raises((sqlite3.ProgrammingError, VeridirError)):
+        live.connection.execute("SELECT 1")
+
+
 def test_context_closes_after_manifest_or_claim_failure(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -401,6 +429,34 @@ def test_second_registration_publication_failure_removes_new_directory(
     assert list((workspace.root / "snapshots").iterdir()) == []
     with workspace.store.connect() as connection:
         assert connection.execute("SELECT count(*) FROM snapshots").fetchone()[0] == 0
+
+
+def test_rollback_refuses_to_delete_unrelated_replacement(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import veridir.workspace as module
+
+    paths = build_tiny_case(tmp_path / "source")
+    sqlite3.connect(paths["case"]).close()
+    workspace = Workspace(tmp_path / "home", operator_root=tmp_path)
+    real_rename = module.os.rename
+    unrelated = tmp_path / "unrelated"
+    unrelated.mkdir()
+    (unrelated / "keep").write_bytes(b"preserve")
+
+    def replace_then_fail(source, destination):
+        real_rename(source, destination)
+        real_rename(destination, workspace.root / "tmp" / "owned-backup")
+        real_rename(unrelated, destination)
+        raise sqlite3.OperationalError("injected")
+
+    monkeypatch.setattr(module.os, "rename", replace_then_fail)
+    with pytest.raises((VeridirError, sqlite3.OperationalError)):
+        workspace.register_case("new", paths["case"], paths["audit"])
+    unrelated_root = workspace.root / "snapshots"
+    replacements = [child for child in unrelated_root.iterdir()]
+    assert len(replacements) == 1
+    assert (next(replacements[0].iterdir()) / "keep").read_bytes() == b"preserve"
 
 
 def test_optional_size_limit_and_portable_manifest_fields(tmp_path: Path) -> None:
@@ -464,3 +520,144 @@ def test_registration_rejects_special_file(tmp_path: Path) -> None:
     os.mkfifo(special)
     with pytest.raises(VeridirError, match="INPUT_UNSAFE"):
         workspace.register_case("pipe", special, paths["audit"])
+
+
+def test_second_distinct_snapshot_reuses_owned_case_directory(tmp_path: Path) -> None:
+    paths = build_tiny_case(tmp_path / "source")
+    _without_source_digests(paths["manifest"])
+    sqlite3.connect(paths["case"]).close()
+    workspace = Workspace(tmp_path / "home", operator_root=tmp_path)
+    first = workspace.register_case(
+        "case", paths["case"], paths["audit"], paths["claims"], paths["manifest"]
+    )
+    paths["claims"].write_text(paths["claims"].read_text() + "\n")
+    second = workspace.register_case(
+        "case", paths["case"], paths["audit"], paths["claims"], paths["manifest"]
+    )
+    assert second.case_id == first.case_id
+    assert second.snapshot_id != first.snapshot_id
+    parent = workspace.root / "snapshots" / str(first.case_id)
+    assert parent.stat().st_mode & 0o777 == 0o700
+    assert {child.name for child in parent.iterdir()} == {
+        first.snapshot_id.removeprefix("sha256:"),
+        second.snapshot_id.removeprefix("sha256:"),
+    }
+    workspace.open_snapshot(SnapshotRef(**first.model_dump())).__enter__().bundle.close()
+
+
+def test_manifest_swap_restore_cannot_admit_mixed_identity(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    paths = build_tiny_case(tmp_path / "source")
+    _without_source_digests(paths["manifest"])
+    sqlite3.connect(paths["case"]).close()
+    other = tmp_path / "other.json"
+    other.write_bytes(paths["manifest"].read_bytes())
+    build_tiny_case(tmp_path / "other")
+    second_manifest = tmp_path / "other" / "tiny.manifest.json"
+    _without_source_digests(second_manifest)
+    second_manifest.write_text(
+        second_manifest.read_text().replace("Frozen synthetic case", "Different case")
+    )
+    original_copy = Workspace._copy
+
+    def swap(self, source, destination, limit, **kwargs):
+        if source == paths["manifest"]:
+            other.unlink()
+            os.link(paths["manifest"], other)
+            paths["manifest"].unlink()
+            os.link(second_manifest, paths["manifest"])
+            paths["manifest"].unlink()
+            try:
+                return original_copy(self, source, destination, limit, **kwargs)
+            finally:
+                os.link(other, paths["manifest"])
+        return original_copy(self, source, destination, limit, **kwargs)
+
+    monkeypatch.setattr(Workspace, "_copy", swap)
+    workspace = Workspace(tmp_path / "home", operator_root=tmp_path)
+    with pytest.raises(VeridirError, match="INPUT_(CHANGED|UNSAFE)"):
+        workspace.register_case(
+            "race", paths["case"], paths["audit"], paths["claims"], paths["manifest"]
+        )
+    assert list((workspace.root / "tmp").iterdir()) == []
+
+
+def test_empty_wal_with_shm_refuses_before_any_mutation(tmp_path: Path) -> None:
+    paths = build_tiny_case(tmp_path / "source")
+    _without_source_digests(paths["manifest"])
+    writer = sqlite3.connect(paths["case"])
+    writer.execute("PRAGMA journal_mode=WAL")
+    writer.execute("PRAGMA wal_autocheckpoint=0")
+    writer.execute("UPDATE sources SET windows_hash=windows_hash WHERE source_id=1")
+    writer.commit()
+    Path(str(paths["case"]) + "-wal").write_bytes(b"")
+    original = {path: path.read_bytes() for path in paths.values()}
+    sidecars = {
+        suffix: Path(str(paths["case"]) + suffix).read_bytes() for suffix in ("-wal", "-shm")
+    }
+    workspace = Workspace(tmp_path / "home", operator_root=tmp_path)
+    with pytest.raises(VeridirError, match="SNAPSHOT_CAPTURE_UNAVAILABLE"):
+        workspace.register_case(
+            "wal", paths["case"], paths["audit"], paths["claims"], paths["manifest"]
+        )
+    assert {path: path.read_bytes() for path in paths.values()} == original
+    assert {
+        suffix: Path(str(paths["case"]) + suffix).read_bytes() for suffix in sidecars
+    } == sidecars
+    writer.close()
+
+
+def test_config_hardlink_and_metadata_symlink_rejected(tmp_path: Path) -> None:
+    outside = tmp_path / "outside"
+    outside.write_bytes(b"preserve")
+    root = tmp_path / "home"
+    root.mkdir(mode=0o700)
+    os.link(outside, root / "config.json")
+    with pytest.raises(VeridirError, match="WORKSPACE_UNSAFE"):
+        Workspace(root, operator_root=tmp_path)
+    assert outside.read_bytes() == b"preserve"
+    assert not (root / "metadata.sqlite3").exists()
+    (root / "config.json").unlink()
+    (root / "metadata.sqlite3").symlink_to(outside)
+    with pytest.raises(VeridirError, match="WORKSPACE_UNSAFE"):
+        Workspace(root, operator_root=tmp_path)
+
+
+def test_archive_fstat_opens_once_and_directory_stays_private(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    workspace, ref, directory = _register(tmp_path)
+    calls = 0
+    real_open = os.open
+
+    def fstat_failure(path, flags, **kwargs):
+        nonlocal calls
+        if path == directory.name and flags & os.O_DIRECTORY:
+            calls += 1
+            if calls == 1:
+                fd = real_open(path, flags, **kwargs)
+                try:
+                    raise OSError("injected fstat")
+                finally:
+                    os.close(fd)
+        return real_open(path, flags, **kwargs)
+
+    monkeypatch.setattr("veridir.workspace.os.open", fstat_failure)
+    with pytest.raises(VeridirError, match="INPUT_CHANGED"):
+        workspace.assert_snapshot_current(ref)
+    directory.chmod(0o755)
+    with pytest.raises(VeridirError, match="INPUT_CHANGED"):
+        workspace.assert_snapshot_current(ref)
+
+
+def test_proc_root_rejected_and_fuse_rejected(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    with pytest.raises(VeridirError, match="WORKSPACE_UNSAFE"):
+        Workspace(Path("/proc/self/fd/test-veridir"))
+    import veridir.workspace as module
+
+    monkeypatch.setattr(module, "_filesystem_is_network", lambda _path: True)
+    with pytest.raises(VeridirError, match="WORKSPACE_UNSAFE"):
+        Workspace(tmp_path / "home", operator_root=tmp_path)
