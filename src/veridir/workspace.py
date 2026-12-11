@@ -22,7 +22,7 @@ from veridir.clock import format_timestamp
 from veridir.errors import VeridirError
 from veridir.manifest import CaseManifest, bind_manifest
 from veridir.models import CaseBundle, StrictModel
-from veridir.mulder import iter_windows, load_case, stable_file_fingerprint
+from veridir.mulder import iter_windows, load_case
 from veridir.output import _open_chain
 from veridir.providers.manual import ManualProvider
 from veridir.store import Store
@@ -103,6 +103,22 @@ def _filesystem_is_network(path: Path) -> bool:
 
 def _identity(info: os.stat_result) -> tuple[int, int, int, int, int]:
     return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns
+
+
+def _fingerprint_fd(fd: int) -> tuple[str, tuple[int, int, int, int, int]]:
+    before = os.fstat(fd)
+    if not stat.S_ISREG(before.st_mode) or before.st_uid != os.getuid() or before.st_nlink != 1:
+        raise VeridirError("INPUT_UNSAFE", "Source is not a private regular file")
+    os.lseek(fd, 0, os.SEEK_SET)
+    hasher = hashlib.sha256()
+    while block := os.read(fd, _MIB):
+        hasher.update(block)
+    after = os.fstat(fd)
+    if before.st_dev != after.st_dev or before.st_ino != after.st_ino:
+        raise VeridirError("INPUT_CHANGED", "Source identity changed during hashing")
+    if _identity(before) != _identity(after):
+        raise VeridirError("INPUT_CHANGED", "Source changed during hashing")
+    return hasher.hexdigest(), _identity(before)
 
 
 class Workspace:
@@ -542,32 +558,50 @@ class Workspace:
             if "parent" in locals():
                 os.close(parent)
 
-    def _capture_database(self, source: Path, destination: Path) -> None:
-        if self._source(source, required=True) is None:
-            raise AssertionError("required database checked")
-        size = source.stat(follow_symlinks=False).st_size
-        if size > _LIMITS["case.db"]:
-            raise VeridirError("SNAPSHOT_LIMIT_EXCEEDED", "Database exceeds snapshot size bound")
-        before_hash, before_identity = stable_file_fingerprint(source)
-        # A live SQLite reader/backup can mutate WAL/shared-memory headers. Decline
-        # this unsafe capture before opening the source instead of editing evidence.
+    def _remove_owned_empty_directory(self, path: Path, expected: os.stat_result) -> None:
+        try:
+            parent, _ = _open_chain(path.parent)
+            try:
+                fd = os.open(path.name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=parent)
+                try:
+                    info = os.fstat(fd)
+                    if (
+                        not stat.S_ISDIR(info.st_mode)
+                        or info.st_uid != os.getuid()
+                        or info.st_mode & 0o777 != 0o700
+                        or (info.st_dev, info.st_ino) != (expected.st_dev, expected.st_ino)
+                        or os.listdir(fd)
+                    ):
+                        return
+                finally:
+                    os.close(fd)
+                visible = os.stat(path.name, dir_fd=parent, follow_symlinks=False)
+                if stat.S_ISDIR(visible.st_mode) and (visible.st_dev, visible.st_ino) == (
+                    expected.st_dev,
+                    expected.st_ino,
+                ):
+                    os.rmdir(path.name, dir_fd=parent)
+            finally:
+                os.close(parent)
+        except (OSError, VeridirError):
+            return
+
+    def _capture_database(
+        self,
+        source: Path,
+        destination: Path,
+        pinned: int,
+        expected: tuple[str, tuple[int, int, int, int, int]],
+    ) -> None:
+        before_hash, before_identity = expected
         sidecars = {suffix: Path(str(source) + suffix).exists() for suffix in ("-wal", "-shm")}
         if any(sidecars.values()):
             raise VeridirError(
                 "SNAPSHOT_CAPTURE_UNAVAILABLE",
                 "Finalize SQLite and remove managed WAL/SHM before registration",
             )
-        pinned = os.open(source, os.O_RDONLY | os.O_NOFOLLOW)
-        before_metadata = os.fstat(pinned)
         try:
-            if (
-                not stat.S_ISREG(before_metadata.st_mode)
-                or before_metadata.st_uid != os.getuid()
-                or before_metadata.st_nlink != 1
-                or before_metadata.st_ino != before_identity[1]
-                or before_metadata.st_dev != before_identity[0]
-            ):
-                raise VeridirError("INPUT_CHANGED", "Database source changed before capture")
+            uri = Path(f"/proc/self/fd/{pinned}").as_uri() + "?mode=ro"
             uri = Path(f"/proc/self/fd/{pinned}").as_uri() + "?mode=ro"
             original = sqlite3.connect(uri, uri=True, timeout=5)
             original.execute("PRAGMA query_only=ON")
@@ -594,9 +628,7 @@ class Workspace:
                     sidecar.unlink()
         except sqlite3.Error as exc:
             raise VeridirError("SNAPSHOT_CAPTURE_UNAVAILABLE", "Database capture failed") from exc
-        finally:
-            os.close(pinned)
-        after_hash, after_identity = stable_file_fingerprint(source)
+        after_hash, after_identity = _fingerprint_fd(pinned)
         if any(Path(str(source) + suffix).exists() for suffix in ("-wal", "-shm")):
             raise VeridirError(
                 "SNAPSHOT_CAPTURE_UNAVAILABLE", "Database capture created SQLite sidecars"
@@ -643,7 +675,7 @@ class Workspace:
                     or info.st_nlink != 1
                 ):
                     raise VeridirError("INPUT_UNSAFE", "Source is not a private regular file")
-                source_hash, stamp = stable_file_fingerprint(path)
+                source_hash, stamp = _fingerprint_fd(fd)
                 if info.st_size > limit:
                     raise VeridirError(
                         "SNAPSHOT_LIMIT_EXCEEDED", "Snapshot input exceeds size bound"
@@ -681,7 +713,15 @@ class Workspace:
                     ) from exc
             database_source = sources["case.db"]
             assert database_source is not None
-            self._capture_database(database_source, staging / "case.db")
+            self._capture_database(
+                database_source,
+                staging / "case.db",
+                source_descriptors["case.db"],
+                (
+                    fingerprints["case.db"]["sha256"],
+                    tuple(fingerprints["case.db"]["identity"]),
+                ),
+            )
             for name in ("audit.jsonl", "claims.json", "manifest.json"):
                 source = sources[name]
                 if source is not None:
@@ -783,7 +823,7 @@ class Workspace:
             for name, path in sources.items():
                 if path is None:
                     continue
-                current_hash, current_identity = stable_file_fingerprint(path)
+                current_hash, current_identity = _fingerprint_fd(source_descriptors[name])
                 source = descriptor["sources"][name]["source"]
                 if source["sha256"] != current_hash or source["identity"] != list(current_identity):
                     raise VeridirError("INPUT_CHANGED", "Source changed during registration")
@@ -805,6 +845,8 @@ class Workspace:
                 if (staging / name).exists()
             }
             case_id: UUID | None = None
+            case_directory_created = False
+            case_directory_info: os.stat_result | None = None
             with self.store.transaction() as connection:
                 row = connection.execute(
                     "SELECT id FROM cases WHERE mulder_case_id=? AND label=?",
@@ -826,7 +868,11 @@ class Workspace:
                         SnapshotRef(case_id=case_id, snapshot_id=snapshot_id)
                     )
                 else:
-                    final.parent.mkdir(mode=0o700, exist_ok=True)
+                    try:
+                        final.parent.mkdir(mode=0o700, exist_ok=False)
+                        case_directory_created = True
+                    except FileExistsError:
+                        pass
                     case_fd, _ = _open_chain(final.parent)
                     try:
                         info = os.fstat(case_fd)
@@ -838,6 +884,7 @@ class Workspace:
                             raise VeridirError("INPUT_UNSAFE", "Case archive directory is unsafe")
                     finally:
                         os.close(case_fd)
+                    case_directory_info = info
                     published = True
                     os.rename(staging, final)
                     connection.execute(
@@ -865,11 +912,8 @@ class Workspace:
             if published and not committed and final is not None:
                 if final.exists():
                     self._cleanup_owned_directory(final, staging_identity)
-                if final.parent.exists():
-                    try:
-                        final.parent.rmdir()
-                    except OSError:
-                        pass
+                if case_directory_created and case_directory_info is not None:
+                    self._remove_owned_empty_directory(final.parent, case_directory_info)
 
     def _file_digest_checked(self, path: Path) -> str:
         fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW)

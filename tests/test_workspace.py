@@ -455,11 +455,14 @@ def test_rollback_refuses_to_delete_unrelated_replacement(
     unrelated = tmp_path / "unrelated"
     unrelated.mkdir()
     (unrelated / "keep").write_bytes(b"preserve")
+    replacement_case = workspace.root / "snapshots" / "replacement-case"
+    replacement_case.mkdir()
 
     def replace_then_fail(source, destination):
         real_rename(source, destination)
         real_rename(destination, workspace.root / "tmp" / "owned-backup")
         real_rename(unrelated, destination)
+        real_rename(destination.parent, replacement_case)
         raise sqlite3.OperationalError("injected")
 
     monkeypatch.setattr(module.os, "rename", replace_then_fail)
@@ -469,6 +472,7 @@ def test_rollback_refuses_to_delete_unrelated_replacement(
     replacements = [child for child in unrelated_root.iterdir()]
     assert len(replacements) == 1
     assert (next(replacements[0].iterdir()) / "keep").read_bytes() == b"preserve"
+    assert replacement_case.exists()
 
 
 def test_optional_size_limit_and_portable_manifest_fields(tmp_path: Path) -> None:
@@ -532,6 +536,57 @@ def test_registration_rejects_special_file(tmp_path: Path) -> None:
     os.mkfifo(special)
     with pytest.raises(VeridirError, match="INPUT_UNSAFE"):
         workspace.register_case("pipe", special, paths["audit"])
+
+
+@pytest.mark.parametrize("artifact", ["audit", "claims", "manifest"])
+def test_auxiliary_final_recheck_rejects_swap_restore(
+    tmp_path: Path, artifact: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    paths = build_tiny_case(tmp_path / "source")
+    _without_source_digests(paths["manifest"])
+    alternate = build_tiny_case(tmp_path / "alternate")
+    alternate["manifest"].write_text(alternate["manifest"].read_text() + "\n")
+    backup = tmp_path / "original"
+    backup.write_bytes(paths[artifact].read_bytes())
+    replaced = False
+    real_copy = Workspace._copy
+
+    def swap(self, source, destination, limit, **kwargs):
+        nonlocal replaced
+        if source != paths[artifact] or artifact not in {"audit", "claims", "manifest"}:
+            return real_copy(self, source, destination, limit, **kwargs)
+        paths[artifact].write_bytes(alternate[artifact].read_bytes())
+        try:
+            return real_copy(self, source, destination, limit, **kwargs)
+        finally:
+            paths[artifact].write_bytes(backup.read_bytes())
+            replaced = True
+
+    monkeypatch.setattr(Workspace, "_copy", swap)
+    workspace = Workspace(tmp_path / "home", operator_root=tmp_path)
+    with pytest.raises(VeridirError, match="INPUT_(CHANGED|UNSAFE)") as failure:
+        workspace.register_case(
+            "race", paths["case"], paths["audit"], paths["claims"], paths["manifest"]
+        )
+    assert replaced, failure.value.code
+
+
+def test_final_source_hash_uses_held_descriptor(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import veridir.workspace as module
+
+    original = module._fingerprint_fd
+    called = []
+
+    def descriptor_hash(fd):
+        called.append(fd)
+        return original(fd)
+
+    monkeypatch.setattr(module, "_fingerprint_fd", descriptor_hash)
+    workspace, ref, directory = _register(tmp_path)
+    assert len(called) >= 4
+    assert (directory / "input.json").is_file()
 
 
 def test_second_distinct_snapshot_reuses_owned_case_directory(tmp_path: Path) -> None:
