@@ -1,0 +1,26 @@
+{
+  "claims": [
+    {
+      "finding_id": "f1",
+      "text": "Expected observation is absent",
+      "subject": {
+        "kind": "process",
+        "id": "spinlock.exe",
+        "host_scope": "host-1"
+      },
+      "predicate": "observed",
+      "expected_observation": "example.exe never ran",
+      "evidence_refs": [
+        {
+          "finding_id": "f1",
+          "tool_call_id": "tc_positive",
+          "source_id": 1,
+          "window_id": 1,
+          "start": 0,
+          "end": 44,
+          "quote": "spinlock.exe spawned at 2026-01-10T09:01:02Z"
+        }
+      ]
+    }
+  ]
+}

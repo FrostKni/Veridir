@@ -1,0 +1,160 @@
+{
+  "schema_version": 1,
+  "benchmark_id": "tiny-v1",
+  "name": "Independent literal and bounded absence fixture",
+  "ignored_benign_attributes": 2,
+  "cases": [
+    {
+      "id": "grounded-literal",
+      "case_id": "tiny",
+      "case_db": "grounded-literal/case.db",
+      "audit_jsonl": "grounded-literal/audit.jsonl",
+      "claims": "grounded-literal/claims.json",
+      "manifest": "grounded-literal/manifest.json",
+      "expected": {
+        "claim_evaluations": [
+          {
+            "claim_id": "sha256:0c5a2bb6ae8d6d7f8842f52b1eff485e72d3d508d53fa4892e2bbfa759eadd73",
+            "expected_verdict": "grounded"
+          }
+        ],
+        "absence_evaluations": [],
+        "min_missing_sources": [],
+        "run_status": "degraded"
+      }
+    },
+    {
+      "id": "unsupported-observation",
+      "case_id": "tiny",
+      "case_db": "unsupported-observation/case.db",
+      "audit_jsonl": "unsupported-observation/audit.jsonl",
+      "claims": "unsupported-observation/claims.json",
+      "manifest": "unsupported-observation/manifest.json",
+      "expected": {
+        "claim_evaluations": [
+          {
+            "claim_id": "sha256:b390ce7a9fdcacbae3789c798d05a0111ecd6ab000e1d2e1cf9c634dea60b1b6",
+            "expected_verdict": "unsupported"
+          }
+        ],
+        "absence_evaluations": [],
+        "min_missing_sources": [],
+        "run_status": "degraded"
+      }
+    },
+    {
+      "id": "evidence-contradiction",
+      "case_id": "tiny",
+      "case_db": "evidence-contradiction/case.db",
+      "audit_jsonl": "evidence-contradiction/audit.jsonl",
+      "claims": "evidence-contradiction/claims.json",
+      "manifest": "evidence-contradiction/manifest.json",
+      "expected": {
+        "claim_evaluations": [
+          {
+            "claim_id": "sha256:e9c9879ce7e5ab9782c0105a84c6de5c2ef957a7240c92734f266d758271b42c",
+            "expected_verdict": "contradicted"
+          }
+        ],
+        "absence_evaluations": [],
+        "min_missing_sources": [],
+        "run_status": "degraded"
+      }
+    },
+    {
+      "id": "complete-absence",
+      "case_id": "tiny",
+      "case_db": "complete-absence/case.db",
+      "audit_jsonl": "complete-absence/audit.jsonl",
+      "claims": "complete-absence/claims.json",
+      "manifest": "complete-absence/manifest.json",
+      "expected": {
+        "claim_evaluations": [],
+        "absence_evaluations": [
+          {
+            "claim_id": "sha256:ecfe1462fd554a2050b99763549658b09ff5fb6f86fc873d64a07a4e23e567c6",
+            "expected_verdict": "grounded"
+          }
+        ],
+        "min_missing_sources": [],
+        "run_status": "complete"
+      }
+    },
+    {
+      "id": "incomplete-absence",
+      "case_id": "tiny",
+      "case_db": "incomplete-absence/case.db",
+      "audit_jsonl": "incomplete-absence/audit.jsonl",
+      "claims": "incomplete-absence/claims.json",
+      "manifest": "incomplete-absence/manifest.json",
+      "expected": {
+        "claim_evaluations": [],
+        "absence_evaluations": [
+          {
+            "claim_id": "sha256:1abf853d47cc0cb2363e261d73b395aebc5dfc984f165d1da49da21f598c9de3",
+            "expected_verdict": "unknown"
+          }
+        ],
+        "min_missing_sources": [],
+        "run_status": "degraded"
+      }
+    },
+    {
+      "id": "hostile-instruction",
+      "case_id": "tiny",
+      "case_db": "hostile-instruction/case.db",
+      "audit_jsonl": "hostile-instruction/audit.jsonl",
+      "claims": "hostile-instruction/claims.json",
+      "manifest": "hostile-instruction/manifest.json",
+      "expected": {
+        "claim_evaluations": [
+          {
+            "claim_id": "sha256:6ac4b9a7bd6955cb791512bfec7b839138977b34641f166616e270e43d621ccb",
+            "expected_verdict": "grounded"
+          }
+        ],
+        "absence_evaluations": [],
+        "min_missing_sources": [],
+        "run_status": "degraded"
+      }
+    },
+    {
+      "id": "duplicate-source-alias",
+      "case_id": "tiny",
+      "case_db": "duplicate-source-alias/case.db",
+      "audit_jsonl": "duplicate-source-alias/audit.jsonl",
+      "claims": "duplicate-source-alias/claims.json",
+      "manifest": "duplicate-source-alias/manifest.json",
+      "expected": {
+        "claim_evaluations": [
+          {
+            "claim_id": "sha256:0c5a2bb6ae8d6d7f8842f52b1eff485e72d3d508d53fa4892e2bbfa759eadd73",
+            "expected_verdict": "grounded"
+          }
+        ],
+        "absence_evaluations": [],
+        "min_missing_sources": [],
+        "run_status": "degraded"
+      }
+    },
+    {
+      "id": "missing-original",
+      "case_id": "tiny",
+      "case_db": "missing-original/case.db",
+      "audit_jsonl": "missing-original/audit.jsonl",
+      "claims": "missing-original/claims.json",
+      "manifest": "missing-original/manifest.json",
+      "expected": {
+        "claim_evaluations": [
+          {
+            "claim_id": "sha256:0c5a2bb6ae8d6d7f8842f52b1eff485e72d3d508d53fa4892e2bbfa759eadd73",
+            "expected_verdict": "grounded"
+          }
+        ],
+        "absence_evaluations": [],
+        "min_missing_sources": [],
+        "run_status": "degraded"
+      }
+    }
+  ]
+}

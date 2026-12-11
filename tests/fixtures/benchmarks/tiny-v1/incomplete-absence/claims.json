@@ -1,0 +1,24 @@
+{
+  "claims": [
+    {
+      "finding_id": "f1",
+      "text": "Literal absence over explicitly bounded stored coverage",
+      "subject": {
+        "kind": "process",
+        "id": "example.exe",
+        "host_scope": "host-1"
+      },
+      "predicate": "absence",
+      "absence_query": {
+        "operator": "literal_contains",
+        "value": "example.exe",
+        "case_sensitive": true,
+        "source_ids": [
+          1
+        ],
+        "start": "2026-01-01T00:00:00Z",
+        "end": "2026-01-03T00:00:00Z"
+      }
+    }
+  ]
+}

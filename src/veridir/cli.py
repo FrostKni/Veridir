@@ -66,6 +66,22 @@ def verify(
 
 
 @cli.command()
+@click.option("--spec", "spec_path", type=click.Path(path_type=Path), required=True)
+@click.option("--out", type=click.Path(path_type=Path), required=True)
+def benchmark(spec_path: Path, out: Path) -> None:
+    """Compare deterministic verification against independently authored expectations."""
+    if not spec_path.is_absolute():
+        raise click.exceptions.Exit(2)
+    try:
+        run_benchmark = cast(Callable[..., int], import_module("veridir.benchmark").write_benchmark)
+        status = run_benchmark(spec_path, out)
+    except VeridirError as exc:
+        click.echo(f"{exc.code}: {exc.message}", err=True)
+        raise click.exceptions.Exit(5 if exc.code == "OUTPUT_UNSAFE" else 3) from exc
+    raise click.exceptions.Exit(status)
+
+
+@cli.command()
 @click.option("--root", type=click.Path(path_type=Path))
 @click.option("--host", default="127.0.0.1", show_default=True)
 @click.option("--port", default=8000, type=click.IntRange(1, 65535), show_default=True)

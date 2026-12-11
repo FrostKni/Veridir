@@ -1,0 +1,22 @@
+{
+  "schema": "veridir.case/1",
+  "case_id": "tiny",
+  "version": 1,
+  "required_sources": [
+    {
+      "source_id": 1,
+      "host_scope": "host-1"
+    }
+  ],
+  "hosts": [
+    "host-1"
+  ],
+  "collection_scope": {
+    "description": "Independent synthetic corpus; missing originals are not attempted"
+  },
+  "questions": [
+    "q1"
+  ],
+  "case_db_sha256": "37baaa77219144fd9697616b0a8773282debfcef20d8356961bf9b85af32f58a",
+  "audit_sha256": "4f05dc5aa26f746117704f693823cfaaef29d0cfc384486c1ba4f3e31a34f16f"
+}
