@@ -558,13 +558,16 @@ class ComparisonService:
             raise VeridirError("REPORT_IDENTITY_CONFLICT", "Comparison run addresses are invalid")
         if left.run.case_id != right.run.case_id:
             raise VeridirError("COMPARISON_CASE_MISMATCH", "Runs belong to different cases")
-        left_coverage = CaseReader(
-            self.workspace, SnapshotRef(case_id=left.run.case_id, snapshot_id=left.run.snapshot_id)
-        ).coverage()
-        right_coverage = CaseReader(
-            self.workspace,
-            SnapshotRef(case_id=right.run.case_id, snapshot_id=right.run.snapshot_id),
-        ).coverage()
+        left_ref = SnapshotRef(case_id=left.run.case_id, snapshot_id=left.run.snapshot_id)
+        right_ref = SnapshotRef(case_id=right.run.case_id, snapshot_id=right.run.snapshot_id)
+        with self.workspace.open_snapshot(left_ref) as context:
+            left_case_id = context.bundle.case_id
+        with self.workspace.open_snapshot(right_ref) as context:
+            right_case_id = context.bundle.case_id
+        if left_case_id != comparison.mulder_case_id or right_case_id != comparison.mulder_case_id:
+            raise VeridirError("REPORT_IDENTITY_CONFLICT", "Comparison case identity is invalid")
+        left_coverage = CaseReader(self.workspace, left_ref).coverage()
+        right_coverage = CaseReader(self.workspace, right_ref).coverage()
         if (
             _coverage_matches(left_coverage.sources, right_coverage.sources)
             != comparison.coverage_changes

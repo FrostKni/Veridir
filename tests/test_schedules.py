@@ -219,11 +219,36 @@ def test_snapshot_mutation_blocks_scheduled_run(tmp_path: Path) -> None:
     )
     audit = workspace.root / "snapshots" / str(ref.case_id) / ref.snapshot_id[7:] / "audit.jsonl"
     audit.write_bytes(b"changed")
-    with pytest.raises(VeridirError, match="INPUT_CHANGED"):
-        queue.run_scheduler_once(now=datetime(2026, 1, 1, 0, 6, tzinfo=UTC))
-    assert queue.run_worker_once(now=datetime(2026, 1, 1, 0, 6, tzinfo=UTC)) is None
-    assert service.get(created.id).next_run_at == "2026-01-01T00:05:00Z"
+    now = datetime(2026, 1, 1, 0, 6, tzinfo=UTC)
+    failed = queue.run_scheduler_once(now=now)
+    assert failed is not None
+    assert failed.dedupe_key == f"schedule:{created.id}:2026-01-01T00:05:00Z"
+    assert failed.resource_id == _expected_run_id(created.id, "2026-01-01T00:05:00Z")
+    assert failed.state == "failed"
+    assert failed.error_code == "INPUT_CHANGED"
+    assert failed.attempt == 0
+    assert queue.run_worker_once(now=now) is None
+    assert queue.run_scheduler_once(now=now) is None
+    assert queue.enqueue_scheduled(ref, False, created.id, "2026-01-01T00:05:00Z").id == failed.id
+    with workspace.store.connect() as connection:
+        run = connection.execute(
+            "SELECT * FROM runs WHERE id=?", (str(failed.resource_id),)
+        ).fetchone()
+        assert run["state"] == "failed"
+        assert run["report_sha256"] is None
+        assert run["snapshot_current"] == 0
+        assert connection.execute("SELECT count(*) FROM jobs").fetchone()[0] == 1
+        assert connection.execute(
+            "SELECT count(*) FROM receipts WHERE job_id=?", (str(failed.id),)
+        ).fetchone()[0] == 1
+    assert service.get(created.id).next_run_at == "2026-01-01T00:10:00Z"
     assert not list((workspace.root / "runs").glob("*/report.json"))
+    next_due = queue.run_scheduler_once(now=datetime(2026, 1, 1, 0, 10, tzinfo=UTC))
+    assert next_due is not None
+    assert next_due.id != failed.id
+    assert next_due.resource_id != failed.resource_id
+    assert next_due.state == "failed"
+    assert next_due.error_code == "INPUT_CHANGED"
 
 
 def test_schedule_bearer_api_requires_key_and_replays(tmp_path: Path) -> None:

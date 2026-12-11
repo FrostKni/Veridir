@@ -204,7 +204,13 @@ def run_scheduler_once(queue: JobQueue, *, now: datetime) -> Job | None:
         schedule_id = UUID(row["id"])
         ref = SnapshotRef(case_id=UUID(row["case_id"]), snapshot_id=row["snapshot_id"])
         scheduled_for = row["next_run_at"]
-        queue.workspace.assert_snapshot_current(ref)
+        failure: VeridirError | None = None
+        try:
+            queue.workspace.assert_snapshot_current(ref)
+        except VeridirError as exc:
+            if exc.code not in {"INPUT_CHANGED", "SNAPSHOT_CAPTURE_UNAVAILABLE"}:
+                raise
+            failure = exc
         interval = timedelta(minutes=row["interval_minutes"])
         next_due = parse_rfc3339(scheduled_for) + interval
         coalesced = next_due <= current
@@ -216,11 +222,28 @@ def run_scheduler_once(queue: JobQueue, *, now: datetime) -> Job | None:
             ref, bool(row["counterfactual"]), schedule_id, scheduled_for,
             connection=connection, now=current,
         )
+        if failure is not None:
+            result = {"state": "failed", "error_code": failure.code, "run_id": str(job.resource_id)}
+            from veridir.canonical import canonical_bytes
+
+            connection.execute(
+                "UPDATE jobs SET state='failed',result_json=?,error_code=?,updated_at=? "
+                "WHERE id=? AND attempt=0 AND state='queued'",
+                (canonical_bytes(result).decode(), failure.code, stamp, str(job.id)),
+            )
+            connection.execute(
+                "UPDATE runs SET state='failed',snapshot_current=0,stale_reason=?,updated_at=? "
+                "WHERE id=?",
+                ("snapshot_input_changed", stamp, str(job.resource_id)),
+            )
         connection.execute(
             "UPDATE schedules SET next_run_at=?,updated_at=? WHERE id=?",
             (format_timestamp(next_due), stamp, str(schedule_id)),
         )
-        state = "schedule_catchup_coalesced" if coalesced else "scheduled"
+        state = (
+            "scheduled_failed" if failure is not None
+            else "schedule_catchup_coalesced" if coalesced else "scheduled"
+        )
         connection.execute(
             "INSERT INTO receipts(job_id,step,state,actor,input_digest,payload_digest,created_at)"
             " VALUES (?,?,?,?,?,?,?)",

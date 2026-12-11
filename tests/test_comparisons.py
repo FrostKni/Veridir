@@ -307,6 +307,32 @@ def test_semantic_comparison_tamper_is_rejected(tmp_path: Path) -> None:
     assert exc.value.code == "REPORT_IDENTITY_CONFLICT"
 
 
+def test_stored_case_identity_must_match_both_registered_snapshots(tmp_path: Path) -> None:
+    from veridir.comparisons import ComparisonService
+
+    _, settings, registration, _ = _prepare(tmp_path, ("identity-left---1", "identity-right--1"))
+    ref = SnapshotRef(**registration.model_dump())
+    left = _run(settings, ref, "identity-left---1")
+    right = _run(settings, ref, "identity-right--1")
+    with _workspace(settings) as workspace:
+        service = ComparisonService(workspace)
+        created = service.create(left, right, key="comparison-key-0001")
+        with workspace.store.transaction() as connection:
+            value = json.loads(
+                connection.execute(
+                    "SELECT comparison_json FROM comparisons WHERE id=?", (str(created.id),)
+                ).fetchone()[0]
+            )
+            value["mulder_case_id"] = "forged-other-case"
+            connection.execute(
+                "UPDATE comparisons SET comparison_json=? WHERE id=?",
+                (json.dumps(value), str(created.id)),
+            )
+        with pytest.raises(VeridirError) as exc:
+            service.get(created.id)
+    assert exc.value.code == "REPORT_IDENTITY_CONFLICT"
+
+
 def test_comparison_api_replays_atomically_and_rejects_tampering(tmp_path: Path) -> None:
     from concurrent.futures import ThreadPoolExecutor
 
