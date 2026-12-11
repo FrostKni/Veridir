@@ -109,6 +109,8 @@ class Workspace:
     def __init__(self, root: Path, *, operator_root: Path | None = None) -> None:
         if sqlite3.sqlite_version_info < (3, 51, 3):
             raise VeridirError("WORKSPACE_UNSAFE", "SQLite 3.51.3 or newer is required")
+        if not root.is_absolute():
+            raise VeridirError("WORKSPACE_UNSAFE", "Workspace root must be absolute")
         self.root = Path(os.path.abspath(root))
         if not self.root.is_absolute() or any(
             part in self.root.parts[1:3] for part in ("proc", "sys", "dev")
@@ -116,6 +118,8 @@ class Workspace:
             raise VeridirError("WORKSPACE_UNSAFE", "Workspace location is not supported")
         if not hasattr(os, "O_NOFOLLOW"):
             raise VeridirError("WORKSPACE_UNSAFE", "Descriptor-safe storage is unavailable")
+        if operator_root is not None and not operator_root.is_absolute():
+            raise VeridirError("WORKSPACE_UNSAFE", "Operator root must be absolute")
         authorized = Path(
             os.path.abspath(operator_root if operator_root is not None else Path.home())
         )

@@ -285,6 +285,18 @@ def test_registration_rejects_symlink_directory_and_relative_inputs(
         )
 
 
+def test_relative_workspace_and_operator_roots_rejected(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(Path, "home", classmethod(lambda _: tmp_path))
+    with pytest.raises(VeridirError, match="WORKSPACE_UNSAFE"):
+        Workspace(Path("relative-home"), operator_root=tmp_path)
+    with pytest.raises(VeridirError, match="WORKSPACE_UNSAFE"):
+        Workspace(tmp_path / "home", operator_root=Path("relative-operator"))
+    with pytest.raises(VeridirError, match="WORKSPACE_UNSAFE"):
+        Workspace(tmp_path / "home", operator_root=Path("."))
+
+
 def test_control_root_permissions_symlink_and_fresh_lock(tmp_path: Path) -> None:
     link = tmp_path / "home-link"
     link.symlink_to(tmp_path / "real")
