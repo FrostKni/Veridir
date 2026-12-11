@@ -44,7 +44,6 @@ def case_parts(
         reference.start < 0
         or reference.end > len(text)
         or text[reference.start : reference.end] != reference.quote
-        or text.find(reference.quote) != reference.start
     ):
         return None
     start = reference.start
@@ -85,13 +84,9 @@ def _message(code: str) -> str:
 
 
 async def prepare_auth_form(request: Request) -> None:
-    """Let the CSRF middleware inspect forms without consuming the login body twice."""
+    """Parse once so the shared CSRF helper can use the hidden form value."""
     if request.url.path == "/logout":
-        from veridir.web.auth import require_csrf
-
-        require_csrf(request)
         request.state.prepared_form = await request.form()
-        require_csrf(request, str(request.state.prepared_form.get("csrf_token", "")))
 
 
 async def _form(request: Request) -> FormData:

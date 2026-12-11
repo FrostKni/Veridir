@@ -32,6 +32,9 @@ dev = [
     "pip-audit>=2.9,<3",
 ]
 
+[tool.hatch.build.targets.sdist]
+include = ["src", "tests", "README.md", "pyproject.toml", "uv.lock"]
+
 [tool.hatch.build.targets.wheel]
 packages = ["src/veridir"]
 

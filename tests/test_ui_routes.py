@@ -179,6 +179,21 @@ def test_active_job_has_hx_poll_and_terminal_286_is_hx_only(tmp_path: Path) -> N
 def test_login_and_csrf_errors_are_html(tmp_path: Path) -> None:
     token, app, _, payload = make_app(tmp_path)
     with TestClient(app) as client:
+        origin = f"http://{app.state.settings.host}:{app.state.settings.port}"
+        accepted = client.post(
+            "/login",
+            data={"token": token},
+            headers={"Accept": "text/html", "Origin": origin},
+            follow_redirects=False,
+        )
+        assert accepted.status_code == 303 and accepted.headers["location"] == "/ui/cases"
+        hostile = client.post(
+            "/login",
+            data={"token": token},
+            headers={"Accept": "text/html", "Origin": "https://example.test"},
+            follow_redirects=False,
+        )
+        assert hostile.status_code == 403
         failed = client.post("/login", data={"token": "wrong"}, headers={"Accept": "text/html"})
         assert failed.status_code == 401
         assert "Authentication failed" in failed.text
@@ -220,10 +235,13 @@ def test_exact_case_parts_uses_only_typed_coordinates() -> None:
         ),
     )
     assert case_parts(window, reference) == {"before": "", "quote": "a", "after": "baa"}
-    assert (
-        case_parts(window, reference.model_copy(update={"start": 2, "end": 3, "quote": "a"}))
-        is None
-    )
+    assert case_parts(
+        window, reference.model_copy(update={"start": 2, "end": 3, "quote": "a"})
+    ) == {
+        "before": "ab",
+        "quote": "a",
+        "after": "a",
+    }
 
 
 def test_invalid_evidence_locator_explains_unavailability(tmp_path: Path) -> None:

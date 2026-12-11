@@ -85,7 +85,7 @@ def public_error(exc: VeridirError | StarletteHTTPException) -> tuple[int, str, 
         status = 403
     elif exc.code == "LOGIN_INVALID":
         status = 422
-    elif exc.code in _CONFLICT:
+    elif exc.code in _CONFLICT or exc.code == "COMPARISON_CASE_MISMATCH":
         status = 409
     elif exc.code in {"SNAPSHOT_CAPTURE_UNAVAILABLE", "WORKSPACE_LOCKED"}:
         status = 503
@@ -98,6 +98,8 @@ def public_error(exc: VeridirError | StarletteHTTPException) -> tuple[int, str, 
     else:
         status = 422
     code = "authentication_required" if status == 401 else exc.code
+    if exc.code == "INPUT_KIND_UNSUPPORTED":
+        return status, code, "Capture volatile evidence into a Mulder database before registration"
     return status, code, _MESSAGES[status]
 
 

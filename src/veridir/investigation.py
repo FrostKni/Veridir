@@ -3,17 +3,10 @@ from __future__ import annotations
 from collections.abc import Iterator
 from typing import Any
 
-from pydantic import Field, StrictInt
-
 from veridir.case_access import CaseReader, Coverage, EvidenceWindow
+from veridir.case_access import LiteralQuery as LiteralQuery
 from veridir.errors import VeridirError
 from veridir.models import StrictModel
-
-
-class LiteralQuery(StrictModel):
-    text: str = Field(min_length=1, max_length=1000)
-    source_ids: list[StrictInt] | None = None
-    case_sensitive: bool = True
 
 
 class LocatedWindow(StrictModel):

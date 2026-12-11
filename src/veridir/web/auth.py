@@ -32,6 +32,10 @@ def ui_session(request: Request) -> Session:
 def require_csrf(request: Request, supplied: str | None = None) -> None:
     session = ui_session(request)
     token = supplied if supplied is not None else request.headers.get("X-CSRF-Token", "")
+    if not token:
+        prepared = getattr(request.state, "prepared_form", None)
+        if prepared is not None:
+            token = str(prepared.get("csrf_token", ""))
     if not token or not request.app.state.auth.validate_csrf(session, token):
         raise VeridirError("CSRF_INVALID", "CSRF validation failed")
 

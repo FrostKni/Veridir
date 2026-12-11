@@ -308,6 +308,10 @@ def test_worker_uses_stop_event_and_revokes_expired_sessions_without_request(
                 "SELECT revoked_at FROM sessions WHERE revoked_at IS NULL"
             ).fetchone() is None
         assert client.get("/ui/cases").status_code == 401
+        client.app.state.worker_stop.set()
+        client.app.state.worker_thread.join(timeout=5)
+        assert not client.app.state.worker_thread.is_alive()
+        client.app.state.worker_stop.clear()
         tick_seen: list[bool] = []
         client.app.state.worker_queue.run_worker_once = lambda **kwargs: (
             tick_seen.append(kwargs["stop_event"].is_set())

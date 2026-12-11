@@ -255,6 +255,8 @@ def test_registration_bad_paths_and_database_wal_never_modify_input(tmp_path: Pa
         )
         assert unsupported.status_code == 422
         assert unsupported.json()["error"]["code"] == "INPUT_KIND_UNSUPPORTED"
+        assert "Mulder database" in unsupported.json()["error"]["message"]
+        assert binary.name not in unsupported.json()["error"]["message"]
     wal = Path(str(paths["case"]) + "-wal")
     before = hashlib.sha256(paths["case"].read_bytes()).hexdigest()
     wal.write_bytes(b"test pending WAL")

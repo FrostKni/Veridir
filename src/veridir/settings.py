@@ -42,7 +42,7 @@ class Settings(StrictModel):
     operator_root: Path | None = None
     provider_origin: str | None = None
     provider_model: str | None = None
-    api_key: str | None = None
+    api_key: str | None = Field(default=None, repr=False, exclude=True)
     worker_enabled: bool = True
     clock: Callable[[], datetime] = lambda: datetime.now(UTC)
 

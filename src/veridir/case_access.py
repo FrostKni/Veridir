@@ -16,11 +16,7 @@ from veridir.references import evidence_tool_ids, source_query
 from veridir.workspace import SnapshotContext, SnapshotRef, Workspace
 
 if TYPE_CHECKING:
-    from veridir.investigation import (
-        InvestigationPreview,
-        LiteralQuery,
-        WindowPage,
-    )
+    from veridir.investigation import InvestigationPreview, WindowPage
 
 
 def _error(code: str, message: str) -> VeridirError:
@@ -34,6 +30,12 @@ class EvidenceWindow(StrictModel):
     host_scope: str | None
     extractor: str
     window: WindowRecord
+
+
+class LiteralQuery(StrictModel):
+    text: str = Field(min_length=1, max_length=1000)
+    source_ids: list[int] | None = None
+    case_sensitive: bool = True
 
 
 class CoverageSource(StrictModel):

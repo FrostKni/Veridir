@@ -19,11 +19,15 @@ from veridir.models import StrictModel
 from veridir.settings import Settings
 from veridir.store import SCHEMA_VERSION
 from veridir.web.auth import api_principal, ui_session
+from veridir.web.benchmark_routes import router as benchmark_router
+from veridir.web.comparison_routes import router as comparison_router
 from veridir.web.errors import error_response, install_error_handlers, public_error
+from veridir.web.investigation_routes import router as investigation_router
 from veridir.web.mutation_routes import router as mutation_router
 from veridir.web.read_routes import CursorCodec
 from veridir.web.read_routes import router as read_router
-from veridir.web.routes import router
+from veridir.web.routes import router, wants_html_login
+from veridir.web.schedule_routes import router as schedule_router
 
 _HEADERS = {
     "X-Content-Type-Options": "nosniff",
@@ -62,6 +66,7 @@ def create_app(settings: Settings) -> FastAPI:
         stop = threading.Event()
 
         last_expiry = 0.0
+        last_scheduled = 0.0
 
         def expire_if_due() -> None:
             nonlocal last_expiry
@@ -71,12 +76,21 @@ def create_app(settings: Settings) -> FastAPI:
                 last_expiry = now
 
         def work_once() -> None:
-            app.state.queue.run_worker_once(stop_event=stop)
+            nonlocal last_scheduled
+            now = settings.clock()
+            if now.timestamp() - last_scheduled >= 60:
+                app.state.queue.run_scheduler_once(now=now)
+                last_scheduled = now.timestamp()
+            app.state.queue.run_worker_once(now=now, stop_event=stop)
             expire_if_due()
 
         def work() -> None:
+            recovered = False
             while not stop.is_set():
                 try:
+                    if not recovered:
+                        app.state.queue.recover()
+                        recovered = True
                     work_once()
                 except Exception as exc:
                     logger.error("job_worker_error exception_type=%s", type(exc).__name__)
@@ -124,7 +138,7 @@ def create_app(settings: Settings) -> FastAPI:
                 elif (
                     request.url.path in {"/login", "/ui/login"}
                     and request.method == "POST"
-                    and "text/html" in request.headers.get("Accept", "")
+                    and wants_html_login(request)
                 ):
                     pass
                 elif request.url.path == "/ui" or request.url.path.startswith("/ui/"):
@@ -199,5 +213,9 @@ def create_app(settings: Settings) -> FastAPI:
 
     app.include_router(mutation_router)
     app.include_router(read_router)
+    app.include_router(comparison_router)
+    app.include_router(investigation_router)
+    app.include_router(benchmark_router)
+    app.include_router(schedule_router)
     app.include_router(ui_router)
     return app

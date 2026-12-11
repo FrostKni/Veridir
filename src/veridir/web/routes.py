@@ -47,9 +47,24 @@ async def _form_token(request: Request) -> str:
     return token[0]
 
 
+def wants_html_login(request: Request) -> bool:
+    for item in request.headers.get("Accept", "").split(","):
+        kind, *parameters = item.split(";")
+        if kind.strip().lower() != "text/html":
+            continue
+        quality = next(
+            (p.split("=", 1)[1].strip() for p in parameters if p.strip().startswith("q=")), "1"
+        )
+        try:
+            return 0 < float(quality) <= 1
+        except ValueError:
+            return False
+    return False
+
+
 @router.post("/login", response_model=LoginResponse)
 async def login(request: Request) -> Response:
-    if "text/html" in request.headers.get("Accept", ""):
+    if wants_html_login(request):
         from veridir.web.ui import login_submit
 
         return await login_submit(request)

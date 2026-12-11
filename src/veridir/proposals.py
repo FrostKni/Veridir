@@ -9,9 +9,10 @@ from urllib.parse import urlsplit
 from uuid import UUID
 
 import httpx
-from pydantic import Field, StrictInt, StrictStr, model_validator
+from pydantic import Field, model_validator
 
 from veridir.canonical import canonical_bytes
+from veridir.case_access import LiteralQuery as LiteralQuery
 from veridir.errors import VeridirError
 from veridir.models import Claim, EvidenceRef, StrictModel
 from veridir.providers.openai_compatible import MAX_REQUEST, _bounded_body
@@ -19,13 +20,6 @@ from veridir.providers.structured import parse_typed_completion, secure_url
 
 PROPOSAL_SCHEMA_VERSION = "veridir.proposal/1"
 PROMPT_VERSION = "investigation-proposal/1"
-
-
-# Temporary integration-owned model: Task 12 must unify this with case_access.LiteralQuery.
-class LiteralQuery(StrictModel):
-    text: StrictStr = Field(min_length=1, max_length=1000)
-    source_ids: list[StrictInt] | None = None
-    case_sensitive: bool = True
 
 
 # Full retrieval belongs to case_access; this is only the disclosed, text-only projection.
@@ -203,9 +197,7 @@ class ProposalClient:
             request_bytes=encoded,
         )
 
-    def complete(
-        self, preview: ProposalPreview, *, approved_context_digest: str
-    ) -> ProposalResult:
+    def complete(self, preview: ProposalPreview, *, approved_context_digest: str) -> ProposalResult:
         if not hmac.compare_digest(preview.context_digest, approved_context_digest):
             raise VeridirError(
                 "AGENT_APPROVAL_REQUIRED", "Provider dispatch requires this exact disclosure digest"

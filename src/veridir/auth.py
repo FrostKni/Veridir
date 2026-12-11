@@ -7,6 +7,7 @@ import secrets
 import stat
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
+from threading import Lock
 from typing import TYPE_CHECKING
 from uuid import uuid4
 
@@ -50,6 +51,7 @@ class AuthService:
         self.settings = settings
         self.workspace = workspace or Workspace(settings.root, operator_root=settings.operator_root)
         self._csrf_tokens: dict[str, str] = {}
+        self._csrf_lock = Lock()
         self._closed_once = False
         self._root_hash: str | None = None
         config_path = self.workspace.root / "config.json"
@@ -188,6 +190,7 @@ class AuthService:
                     _timestamp(now + timedelta(seconds=IDLE_SECONDS)),
                 ),
             )
+        self._csrf_tokens[session_id] = csrf
         return Session(session_id, csrf, raw_token)
 
     def authenticate_session(self, raw_token: str) -> Session | None:
@@ -217,21 +220,24 @@ class AuthService:
         return session
 
     def csrf_token(self, session: Session) -> str:
-        """Retain the opaque login token for non-JavaScript HTML rendering."""
-        self._csrf_tokens.setdefault(session.id, session.csrf_token)
-        token = self._csrf_tokens[session.id]
-        if token:
+        """Keep one stable opaque token per session across HTML renders."""
+        with self._csrf_lock:
+            token = self._csrf_tokens.get(session.id)
+            if token:
+                return token
+            if session.csrf_token:
+                self._csrf_tokens[session.id] = session.csrf_token
+                return session.csrf_token
+            token = secrets.token_urlsafe(32)
+            with self.workspace.store.transaction() as connection:
+                changed = connection.execute(
+                    "UPDATE sessions SET csrf_sha256=? WHERE id=? AND revoked_at IS NULL",
+                    (_sha256(token), session.id),
+                )
+                if changed.rowcount != 1:
+                    raise VeridirError("AUTHENTICATION_REQUIRED", "Browser authentication required")
+            self._csrf_tokens[session.id] = token
             return token
-        token = secrets.token_urlsafe(32)
-        with self.workspace.store.transaction() as connection:
-            changed = connection.execute(
-                "UPDATE sessions SET csrf_sha256=? WHERE id=? AND revoked_at IS NULL",
-                (_sha256(token), session.id),
-            )
-            if changed.rowcount != 1:
-                raise VeridirError("AUTHENTICATION_REQUIRED", "Browser authentication required")
-        self._csrf_tokens[session.id] = token
-        return token
 
     def validate_csrf(self, session: Session, token: str) -> bool:
         supplied_hash = _sha256(token)
