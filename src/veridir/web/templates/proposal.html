@@ -1,0 +1,11 @@
+{% extends "base.html" %}
+{% block content %}
+<h1>Investigation proposal</h1>
+<p>{{ proposal.draft.summary }}</p>
+<p>Proposal state: <strong>{{ proposal.state }}</strong></p>
+{% if proposal.decision %}<p>Operator decision: {{ proposal.decision }} by {{ proposal.decision_actor }}</p>{% endif %}
+{% if proposal.evaluation_status %}<p>Independent evaluation: {{ proposal.evaluation_status }}</p>{% endif %}
+<p>Fulfilled only by grounded or inferred evidence: {{ 'yes' if proposal.fulfilled else 'no' }}</p>
+{% if proposal.associated_run_id %}<p><a href="/ui/runs/{{ proposal.associated_run_id }}">Independent report</a></p>{% endif %}
+{% for alternative in proposal.draft.alternatives %}<p>Alternative: {{ alternative }}</p>{% endfor %}
+{% endblock %}

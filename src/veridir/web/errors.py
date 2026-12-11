@@ -85,8 +85,15 @@ def public_error(exc: VeridirError | StarletteHTTPException) -> tuple[int, str, 
         status = 403
     elif exc.code == "LOGIN_INVALID":
         status = 422
-    elif exc.code in _CONFLICT or exc.code == "COMPARISON_CASE_MISMATCH":
+    elif exc.code in _CONFLICT or exc.code in {
+        "COMPARISON_CASE_MISMATCH", "AGENT_APPROVAL_REQUIRED", "AGENT_VERIFICATION_INVALID",
+        "AGENT_DECISION_INVALID",
+    }:
         status = 409
+    elif exc.code in {"AGENT_UNAVAILABLE", "AGENT_CONFIG_CHANGED", "provider_unavailable"}:
+        status = 503
+    elif exc.code == "AGENT_PROPOSAL_INVALID":
+        status = 422
     elif exc.code in {"SNAPSHOT_CAPTURE_UNAVAILABLE", "WORKSPACE_LOCKED"}:
         status = 503
     elif exc.code.endswith("RATE_LIMITED"):

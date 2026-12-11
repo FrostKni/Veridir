@@ -59,6 +59,8 @@ def execute_job(queue: JobQueue, job: Job) -> Job:
         return current
     if current.cancel_requested:
         return _cancel(queue, current)
+    if current.kind == "agent_proposal":
+        return _fail(queue, current, "JOB_KIND_UNSUPPORTED")
     if current.kind != "verify":
         return _fail(queue, current, "JOB_KIND_UNSUPPORTED")
     ref = SnapshotRef(
@@ -66,11 +68,18 @@ def execute_job(queue: JobQueue, job: Job) -> Job:
         snapshot_id=current.input_json["ref"]["snapshot_id"],
     )
     try:
+        candidate = current.input_json.get("candidate_claim")
+        from veridir.canonical import digest
+        from veridir.models import Claim
+
+        if candidate is not None and digest(candidate) != current.input_json["candidate_digest"]:
+            raise VeridirError("REPORT_IDENTITY_CONFLICT", "Candidate binding changed")
         report = build_workspace_report(
             queue.workspace,
             ref,
             counterfactual=current.input_json["counterfactual"],
             run_id=str(current.resource_id),
+            candidate_claim=Claim.model_validate(candidate) if candidate is not None else None,
         )
         if queue.stop_event is not None:
             remaining_ms = (current.lease_until or 0) - int(datetime.now(UTC).timestamp() * 1000)
@@ -81,7 +90,11 @@ def execute_job(queue: JobQueue, job: Job) -> Job:
             return _cancel(queue, current)
         return _publish(queue, current, report)
     except VeridirError as error:
-        return _fail(queue, current, error.code)
+        failed = _fail(queue, current, error.code)
+        candidate_id = current.input_json.get("candidate_id")
+        if candidate_id is not None and queue.agent_service is not None:
+            queue.agent_service.fail_verification(UUID(candidate_id), error.code)
+        return failed
     except Exception:
         # Keep the traceback on the caller's exception path in logs, never in persisted results.
         return _fail(queue, current, "INTERNAL_ERROR")
@@ -138,7 +151,7 @@ def _publish(queue: JobQueue, job: Job, report: SubmittedReport) -> Job:
             queue.workspace._interrupt_row(connection, published, error.code)
         return queue.get(job.id)
     queue.heartbeat(published)
-    return queue.workspace.commit_job(
+    committed = queue.workspace.commit_job(
         published.id,
         expected_job_version=published.version,
         expected_worker_id=queue.worker_id,
@@ -147,3 +160,11 @@ def _publish(queue: JobQueue, job: Job, report: SubmittedReport) -> Job:
         report=report,
         path=path,
     )
+    candidate_id = published.input_json.get("candidate_id")
+    if candidate_id is not None:
+        from uuid import UUID
+
+        if queue.agent_service is None:
+            raise VeridirError("AGENT_UNAVAILABLE", "Candidate settlement is not configured")
+        queue.agent_service.settle_verification(UUID(candidate_id), published.resource_id)
+    return committed

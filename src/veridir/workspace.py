@@ -1126,7 +1126,14 @@ class Workspace:
                 not input_data["counterfactual"]
                 and report.get("counterfactual") != {"evaluated": False}
             )
-            or (input_data["candidate_id"] is not None and not report.get("candidate_id"))
+            or (
+                input_data["candidate_id"] is not None
+                and (
+                    len(report.get("claims", [])) != 1
+                    or report["claims"][0].get("claim_id")
+                    != input_data["candidate_claim"]["claim_id"]
+                )
+            )
         ):
             raise VeridirError("REPORT_IDENTITY_CONFLICT", "Report provenance tuple differs")
 

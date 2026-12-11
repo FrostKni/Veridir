@@ -1,0 +1,31 @@
+{% extends "base.html" %}
+{% block content %}
+<h1>Investigation proposal disclosure</h1>
+<p>No provider request has been sent. Review every evidence slice before approval.</p>
+<dl>
+  <dt>Context digest</dt><dd><code>{{ preview.context_digest }}</code></dd>
+  <dt>Target origin</dt><dd>{{ preview.provider_origin }}</dd>
+  <dt>Requested model</dt><dd>{{ preview.model_name }}</dd>
+  <dt>Prompt version</dt><dd>{{ preview.prompt_version }}</dd>
+  <dt>Proposal schema</dt><dd>veridir.proposal/1</dd>
+  <dt>Request size</dt><dd>{{ preview.context_bytes }} bytes</dd>
+</dl>
+<h2>Exact disclosed evidence</h2>
+{% for slice in slices %}
+<section aria-labelledby="window-{{ slice.source_id }}-{{ slice.window_id }}">
+  <h3 id="window-{{ slice.source_id }}-{{ slice.window_id }}">Source {{ slice.source_id }}, window {{ slice.window_id }}</h3>
+  <pre><code>{{ slice.raw_text }}</code></pre>
+</section>
+{% else %}<p>No evidence slices matched. No absence conclusion follows.</p>{% endfor %}
+<p>Tool registry: none. Read-only literal search already ran locally; approval permits only one structured proposal request.</p>
+{% if case_id is defined and snapshot_id is defined %}
+<form method="post" action="/ui/cases/{{ case_id }}/snapshots/{{ snapshot_id }}/investigation-proposals/approve">
+  <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+  <input type="hidden" name="idempotency_key" value="{{ idempotency_key }}">
+  <input type="hidden" name="preview_id" value="{{ preview.preview_id }}">
+  <input type="hidden" name="context_digest" value="{{ preview.context_digest }}">
+  <input type="hidden" name="acknowledge" value="true">
+  <button type="submit">Approve exact disclosed request</button>
+</form>
+{% endif %}
+{% endblock %}

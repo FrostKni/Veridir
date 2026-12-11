@@ -174,6 +174,9 @@ def evaluate_claim_set(
         verdict = item["verdict"]
         verdict_counts[verdict] = verdict_counts.get(verdict, 0) + 1
     prompt_bytes = result.prompt_bytes or b""
+    if candidate_only is not None:
+        # Candidate identities share the case manual configuration; bind the evaluated claim too.
+        prompt_bytes += canonical_bytes(candidate_only.model_dump(mode="json"))
     provider_config = canonical_bytes(
         {
             "kind": result.kind,

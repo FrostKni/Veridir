@@ -5,7 +5,10 @@ import os
 import sqlite3
 from contextlib import nullcontext
 from datetime import UTC, datetime
-from typing import Any, Protocol
+from typing import TYPE_CHECKING, Any, Protocol, cast
+
+if TYPE_CHECKING:
+    from veridir.agent_proposals import AgentProposalService
 from uuid import UUID, uuid4, uuid5
 
 from veridir import __version__
@@ -87,6 +90,8 @@ class JobQueue:
         self.stop_event: StopEvent | None = None
         self.heartbeat_interval = 30.0
         self._now = datetime.now(UTC)
+        self.agent_executor: Any = None
+        self.agent_service: AgentProposalService | None = None
 
     def get(self, job_id: UUID | str) -> Job:
         with self.workspace.store.connect() as connection:
@@ -282,6 +287,115 @@ class JobQueue:
             ref, counterfactual, key, uuid4(), "verify", f"verify:{key}", reject_active_replay
         )
 
+    def enqueue_candidate(
+        self,
+        ref: SnapshotRef,
+        candidate: Any,
+        *,
+        proposal_id: UUID,
+        candidate_digest: str,
+        key: str,
+    ) -> Job:
+        """Use the ordinary publisher with the candidate bound before publication."""
+        return self._enqueue_candidate(ref, candidate, proposal_id, candidate_digest, key)
+
+    def _enqueue_candidate(
+        self,
+        ref: SnapshotRef,
+        candidate: Any,
+        proposal_id: UUID,
+        candidate_digest: str,
+        key: str,
+    ) -> Job:
+        assert candidate is not None
+        _key(key)
+        run_id = uuid4()
+        input_data = self._input(ref, False, run_id)
+        input_data.update(
+            candidate_id=str(proposal_id),
+            candidate_digest=candidate_digest,
+            candidate_claim=candidate.model_dump(mode="json"),
+        )
+        request = {
+            "operation": "agent.verify",
+            "proposal_id": str(proposal_id),
+            "candidate_digest": candidate_digest,
+        }
+        request_digest = digest(request)
+        job_id = uuid4()
+        stamp = _now()
+        try:
+            with self.workspace.store.transaction() as connection:
+                existing = connection.execute(
+                    "SELECT request_digest,resource_id FROM idempotency "
+                    "WHERE operation=? AND key=?",
+                    ("agent.verify", key),
+                ).fetchone()
+                if existing is not None:
+                    if existing["request_digest"] != request_digest:
+                        raise VeridirError("IDEMPOTENCY_KEY_REUSED", "Verification key was reused")
+                    return _row_job(
+                        connection.execute(
+                            "SELECT * FROM jobs WHERE id=?", (existing["resource_id"],)
+                        ).fetchone()
+                    )
+                connection.execute(
+                    "INSERT INTO runs(id,case_id,snapshot_id,state,request_id,"
+                    "report_name,created_at,updated_at)"
+                    " VALUES (?,?,?,?,?,?,?,?)",
+                    (
+                        str(run_id),
+                        str(ref.case_id),
+                        ref.snapshot_id,
+                        "queued",
+                        "",
+                        "report.json",
+                        stamp,
+                        stamp,
+                    ),
+                )
+                connection.execute(
+                    "INSERT INTO jobs VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                    (
+                        str(job_id),
+                        "verify",
+                        f"agent-verify:{key}",
+                        str(run_id),
+                        str(ref.case_id),
+                        "queued",
+                        canonical_bytes(input_data).decode(),
+                        digest(input_data),
+                        0,
+                        None,
+                        None,
+                        None,
+                        None,
+                        0,
+                        0,
+                        stamp,
+                        stamp,
+                    ),
+                )
+                connection.execute(
+                    "INSERT INTO idempotency VALUES (?,?,?,?,?,?)",
+                    ("agent.verify", key, request_digest, str(job_id), None, stamp),
+                )
+                return _row_job(
+                    connection.execute("SELECT * FROM jobs WHERE id=?", (str(job_id),)).fetchone()
+                )
+        except sqlite3.IntegrityError:
+            with self.workspace.store.connect() as connection:
+                row = connection.execute(
+                    "SELECT jobs.* FROM jobs JOIN idempotency ON idempotency.resource_id=jobs.id "
+                    "WHERE operation='agent.verify' AND key=? AND request_digest=?",
+                    (key, request_digest),
+                ).fetchone()
+            if row is None:
+                raise VeridirError(
+                    "IDEMPOTENCY_KEY_REUSED", "Verification key was reused"
+                ) from None
+            return _row_job(row)
+
     def enqueue_scheduled(
         self,
         ref: SnapshotRef,
@@ -303,8 +417,14 @@ class JobQueue:
         )
         dedupe_key = f"schedule:{schedule_id}:{text}"
         return self._enqueue(
-            ref, counterfactual, dedupe_key, run_id, "schedule", dedupe_key,
-            connection=connection, now=now,
+            ref,
+            counterfactual,
+            dedupe_key,
+            run_id,
+            "schedule",
+            dedupe_key,
+            connection=connection,
+            now=now,
         )
 
     def run_scheduler_once(self, *, now: datetime) -> Job | None:
@@ -340,6 +460,10 @@ class JobQueue:
     def execute(self, job: Job | None) -> Job | None:
         from veridir.case_jobs import execute_job
 
+        if job is not None and job.kind == "agent_proposal":
+            if self.agent_executor is None:
+                return execute_job(self, job)
+            return cast(Job | None, self.agent_executor(self, job))
         return None if job is None else execute_job(self, job)
 
     def log_result(
@@ -362,7 +486,11 @@ class JobQueue:
         }
         logger.info(
             "%s job_id=%s run_id=%s entry_point=%s http_request_id=%s",
-            event, job.id, job.resource_id, entry_point, http_request_id,
+            event,
+            job.id,
+            job.resource_id,
+            entry_point,
+            http_request_id,
             extra=fields,
         )
 
@@ -408,6 +536,12 @@ class JobQueue:
         recovered: list[Job] = []
         for job in jobs:
             if job.lease_until is not None and job.lease_until > epoch_ms:
+                continue
+            if job.kind == "agent_proposal":
+                if job.state != "interrupted":
+                    with self.workspace.store.transaction() as connection:
+                        self.workspace._interrupt_row(connection, job, "AGENT_PROVIDER_INTERRUPTED")
+                    recovered.append(self.get(job.id))
                 continue
             if job.kind != "verify":
                 if job.state != "interrupted":
