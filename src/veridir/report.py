@@ -3,11 +3,10 @@ from __future__ import annotations
 import hashlib
 import platform
 import sqlite3
-from contextlib import AbstractContextManager
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Protocol
+from typing import TYPE_CHECKING, Any
 from urllib.parse import urlsplit
 
 from pydantic import ValidationError
@@ -27,26 +26,7 @@ from veridir.providers.openai_compatible import OpenAICompatibleProvider
 from veridir.strict_json import loads_value
 
 if TYPE_CHECKING:
-    from uuid import UUID
-
-
-class SnapshotRef(Protocol):
-    case_id: UUID
-    snapshot_id: str
-
-
-class SnapshotContext(Protocol):
-    ref: SnapshotRef
-    bundle: CaseBundle
-    manifest: CaseManifest | None
-    manifest_hash: str | None
-    claims_bytes: bytes | None
-
-
-class Workspace(Protocol):
-    def assert_snapshot_current(self, ref: SnapshotRef) -> None: ...
-
-    def open_snapshot(self, ref: SnapshotRef) -> AbstractContextManager[SnapshotContext]: ...
+    from veridir.workspace import SnapshotRef, Workspace
 
 
 SCHEMA_VERSION = "veridir.report/1"

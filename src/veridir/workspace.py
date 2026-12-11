@@ -6,12 +6,13 @@ import sqlite3
 import stat
 import sys
 import tempfile
+import threading
 from collections.abc import Iterator
-from contextlib import contextmanager
+from contextlib import AbstractContextManager, contextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 from uuid import UUID, uuid4
 
 from pydantic import Field, ValidationError
@@ -25,9 +26,14 @@ from veridir.models import CaseBundle, StrictModel
 from veridir.mulder import iter_windows, load_case
 from veridir.output import _open_chain
 from veridir.providers.manual import ManualProvider
+from veridir.report import SubmittedReport
 from veridir.store import Store
 from veridir.strict_json import loads_value
 
+if TYPE_CHECKING:
+    from veridir.jobs import Job
+
+_PUBLICATION_LOCK = threading.Lock()
 _MIB = 1024 * 1024
 _LIMITS = {"case.db": 1024 * _MIB, "audit.jsonl": 256 * _MIB}
 _OPTIONAL_LIMIT = 256 * _MIB
@@ -915,6 +921,357 @@ class Workspace:
                 if case_directory_created and case_directory_info is not None:
                     self._remove_owned_empty_directory(final.parent, case_directory_info)
 
+    _PUBLICATION_LOCK = threading.Lock()
+
+    @staticmethod
+    def semantic_digest(data: dict[str, Any]) -> str:
+        return digest({key: value for key, value in data.items() if key != "generated_at"})
+
+    def _row_at(self: Workspace, connection: sqlite3.Connection, job_id: UUID) -> Job:
+        from veridir.jobs import _row_job
+
+        row = connection.execute("SELECT * FROM jobs WHERE id=?", (str(job_id),)).fetchone()
+        assert row is not None
+        return _row_job(row)
+
+    def _interrupt_row(self: Workspace, connection: sqlite3.Connection, job: Job, code: str) -> Job:
+        from veridir.jobs import _now
+
+        connection.execute(
+            "UPDATE jobs SET state='interrupted',error_code=?,lease_until=NULL,version=version+1,"
+            "updated_at=? WHERE id=? AND version=?",
+            (code, _now(), str(job.id), job.version),
+        )
+        connection.execute(
+            "UPDATE runs SET state='interrupted',updated_at=? WHERE id=?",
+            (_now(), str(job.resource_id)),
+        )
+        return self._row_at(connection, job.id)
+
+    def publish_new_artifact(
+        self: Workspace,
+        job_id: UUID,
+        *,
+        expected_job_version: int,
+        expected_worker_id: str,
+        expected_run_id: UUID,
+        expected_request_id: str,
+        report: SubmittedReport,
+    ) -> Path:
+        if (
+            not isinstance(report, SubmittedReport)
+            or report.data.get("run_id") != str(expected_run_id)
+            or report.data.get("request_id") != expected_request_id
+        ):
+            raise VeridirError("REPORT_IDENTITY_CONFLICT", "Report identity does not match job")
+        from veridir.workspace import SnapshotRef
+
+        destination = self.root / "runs" / str(expected_run_id) / "report.json"
+        with self._PUBLICATION_LOCK:
+            # CAS state must be rechecked before every publication or identity test.
+            with self.store.transaction() as connection:
+                row = connection.execute("SELECT * FROM jobs WHERE id=?", (str(job_id),)).fetchone()
+                if row is None:
+                    raise VeridirError("JOB_NOT_FOUND", "Job does not exist")
+                from veridir.jobs import _row_job
+
+                job = _row_job(row)
+                if (
+                    job.state != "publishing"
+                    or (job.version, job.worker_id, job.resource_id)
+                    != (expected_job_version, expected_worker_id, expected_run_id)
+                    or digest(job.input_json) != job.input_digest
+                    or job.input_json.get("run_id") != str(expected_run_id)
+                    or job.input_json.get("core_request_id") != expected_request_id
+                ):
+                    raise VeridirError("JOB_OWNERSHIP_LOST", "Job publication identity changed")
+                ref = SnapshotRef(
+                    case_id=UUID(job.input_json["ref"]["case_id"]),
+                    snapshot_id=job.input_json["ref"]["snapshot_id"],
+                )
+                self._check_provenance(job.input_json, report.data)
+                # Fresh publication, including existing-byte adoption, proves all inputs current.
+                # Historical recovery uses a separate descriptor-only stale check.
+                self.assert_snapshot_current(ref)
+
+            parent, _ = _open_chain(destination.parent.parent)
+            try:
+                try:
+                    os.mkdir(str(expected_run_id), mode=0o700, dir_fd=parent)
+                except FileExistsError:
+                    pass
+                directory = os.open(
+                    str(expected_run_id),
+                    os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW,
+                    dir_fd=parent,
+                )
+            finally:
+                os.close(parent)
+            try:
+                try:
+                    fd = os.open(
+                        "report.json",
+                        os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW,
+                        0o600,
+                        dir_fd=directory,
+                    )
+                except FileExistsError:
+                    fd = None
+                if fd is None:
+                    data = self._digest_directory(directory, "report.json")
+                    try:
+                        existing = loads_value(data.decode())
+                    except (ValueError, UnicodeError) as exc:
+                        raise VeridirError(
+                            "REPORT_IDENTITY_CONFLICT", "Existing report is unreadable"
+                        ) from exc
+                    if not isinstance(existing, dict) or self.semantic_digest(
+                        existing
+                    ) != self.semantic_digest(report.data):
+                        raise VeridirError(
+                            "REPORT_IDENTITY_CONFLICT", "Existing report provenance conflicts"
+                        )
+                    self._check_provenance(job.input_json, existing)
+                else:
+                    try:
+                        data = canonical_bytes(report.data) + b"\n"
+                        view = memoryview(data)
+                        while view:
+                            view = view[os.write(fd, view) :]
+                        os.fsync(fd)
+                        info = os.fstat(fd)
+                        if (
+                            not stat.S_ISREG(info.st_mode)
+                            or info.st_uid != os.getuid()
+                            or info.st_nlink != 1
+                            or info.st_mode & 0o777 != 0o600
+                        ):
+                            raise VeridirError("REPORT_IDENTITY_CONFLICT", "Report file is unsafe")
+                    finally:
+                        os.close(fd)
+                    data = self._digest_directory(directory, "report.json")
+                if loads_value(data.decode()) != report.data and fd is not None:
+                    raise VeridirError("REPORT_IDENTITY_CONFLICT", "Report readback differs")
+                os.fsync(directory)
+            finally:
+                os.close(directory)
+            return destination
+
+    def _check_provenance(self, input_data: dict[str, Any], report: dict[str, Any]) -> None:
+        artifacts = input_data["artifact_digests"]
+        expected = {
+            "run_id": input_data["run_id"],
+            "request_id": input_data["core_request_id"],
+            "project_version": input_data["package_version"],
+            "schema_version": input_data["schema_version"],
+            "case_db": artifacts["case.db"],
+            "audit": artifacts["audit.jsonl"],
+            "portable": artifacts.get("portable-manifest.json"),
+            "sqlite": input_data["sqlite_version"],
+            "schema_digest": input_data["schema_digest"],
+        }
+        if (
+            report.get("run_id") != expected["run_id"]
+            or report.get("request_id") != expected["request_id"]
+            or report.get("project_version") != expected["project_version"]
+            or report.get("schema_version") != expected["schema_version"]
+            or report.get("input", {}).get("case_db_sha256") != expected["case_db"]
+            or report.get("input", {}).get("audit_sha256") != expected["audit"]
+            or report.get("input", {}).get("manifest_sha256") != expected["portable"]
+            or report.get("runtime", {}).get("sqlite") != expected["sqlite"]
+            or report.get("runtime", {}).get("package_version") != expected["project_version"]
+            or report.get("provider", {}).get("schema_digest") != expected["schema_digest"]
+            or report.get("provider", {}).get("kind") != "manual"
+            or report.get("provider", {}).get("origin") is not None
+            or report.get("provider", {}).get("requested_model") is not None
+            or report.get("counterfactual", {}).get("evaluated") is not input_data["counterfactual"]
+            or (
+                not input_data["counterfactual"]
+                and report.get("counterfactual") != {"evaluated": False}
+            )
+            or (input_data["candidate_id"] is not None and not report.get("candidate_id"))
+        ):
+            raise VeridirError("REPORT_IDENTITY_CONFLICT", "Report provenance tuple differs")
+
+    def commit_job(
+        self: Workspace,
+        job_id: UUID,
+        *,
+        expected_job_version: int,
+        expected_worker_id: str,
+        expected_run_id: UUID,
+        expected_request_id: str,
+        report: SubmittedReport,
+        path: Path,
+    ) -> Job:
+        from veridir.jobs import _now
+
+        with self._PUBLICATION_LOCK:
+            data = self._read(path, limit=256 * 1024 * 1024)
+            try:
+                actual = loads_value(data.decode())
+            except (UnicodeError, ValueError) as exc:
+                raise VeridirError(
+                    "REPORT_IDENTITY_CONFLICT", "Report cannot be committed"
+                ) from exc
+            if not isinstance(actual, dict) or self.semantic_digest(actual) != self.semantic_digest(
+                report.data
+            ):
+                raise VeridirError("REPORT_IDENTITY_CONFLICT", "Report semantic identity differs")
+            state = "degraded" if report.status else "complete"
+            result = {"run_id": str(expected_run_id), "state": state}
+            with self.store.transaction() as connection:
+                changed = connection.execute(
+                    "UPDATE jobs SET state=?,result_json=?,error_code=NULL,"
+                    "version=version+1,updated_at=? "
+                    "WHERE id=? AND state='publishing' AND version=? "
+                    "AND worker_id=? AND resource_id=?",
+                    (
+                        state,
+                        canonical_bytes(result).decode(),
+                        _now(),
+                        str(job_id),
+                        expected_job_version,
+                        expected_worker_id,
+                        str(expected_run_id),
+                    ),
+                )
+                if changed.rowcount != 1:
+                    raise VeridirError("JOB_OWNERSHIP_LOST", "Job commit identity changed")
+                run_change = connection.execute(
+                    "UPDATE runs SET state=?,request_id=?,result_id=?,report_sha256=?,"
+                    "report_semantic_digest=?,status=?,snapshot_current=1,"
+                    "stale_reason=NULL,updated_at=? "
+                    "WHERE id=? AND state='publishing'",
+                    (
+                        state,
+                        expected_request_id,
+                        report.data.get("result_id"),
+                        hashlib.sha256(data).hexdigest(),
+                        self.semantic_digest(report.data),
+                        report.status,
+                        _now(),
+                        str(expected_run_id),
+                    ),
+                )
+                if run_change.rowcount != 1:
+                    raise VeridirError("JOB_OWNERSHIP_LOST", "Run commit identity changed")
+                connection.execute(
+                    "UPDATE idempotency SET response_json=? WHERE resource_id=?",
+                    (canonical_bytes(result).decode(), str(job_id)),
+                )
+                return self._row_at(connection, job_id)
+
+    def reconcile_orphan_artifact(
+        self: Workspace,
+        job_id: UUID,
+        *,
+        expected_job_version: int,
+        expected_worker_id: str | None = None,
+    ) -> Job:
+        """Recover a written historical report without asserting current snapshot freshness."""
+        with self._PUBLICATION_LOCK, self.store.transaction() as connection:
+            job = self._row_at(connection, job_id)
+            if (
+                job.version != expected_job_version
+                or expected_worker_id is not None
+                and expected_worker_id != job.worker_id
+            ):
+                return self._interrupt_row(connection, job, "JOB_OWNERSHIP_LOST")
+            if job.kind != "verify" or job.state not in {"publishing", "running"}:
+                return job
+            try:
+                if digest(job.input_json) != job.input_digest:
+                    raise VeridirError("REPORT_IDENTITY_CONFLICT", "Job provenance tuple changed")
+                path = self.root / "runs" / str(job.resource_id) / "report.json"
+                data = self._read(path, limit=256 * 1024 * 1024)
+                report = loads_value(data.decode())
+                if not isinstance(report, dict):
+                    raise VeridirError("REPORT_IDENTITY_CONFLICT", "Historical report is malformed")
+                self._check_provenance(job.input_json, report)
+                if report.get("run_status") not in {"complete", "degraded"}:
+                    raise VeridirError("REPORT_IDENTITY_CONFLICT", "Historical status is invalid")
+            except (OSError, UnicodeError, ValueError, TypeError, KeyError, VeridirError):
+                return self._interrupt_row(connection, job, "REPORT_IDENTITY_CONFLICT")
+            ref = self.workspace_snapshot_ref(job)
+            # Descriptor-only historical check: do not call the live freshness guard after a crash.
+            try:
+                self._row(ref)
+                current = self._historical_snapshot_matches(job)
+            except VeridirError:
+                current = False
+            stale = None if current else "vault_changed_after_publication"
+            state = "degraded" if report["run_status"] == "degraded" else "complete"
+            status = int(state == "degraded")
+            result = {"run_id": str(job.resource_id), "state": state}
+            changed = connection.execute(
+                "UPDATE jobs SET state=?,result_json=?,error_code=NULL,"
+                "version=version+1,updated_at=? "
+                "WHERE id=? AND version=? AND state IN ('publishing','running')",
+                (state, canonical_bytes(result).decode(), self._time(), str(job.id), job.version),
+            )
+            if changed.rowcount != 1:
+                raise VeridirError("JOB_OWNERSHIP_LOST", "Orphan commit identity changed")
+            connection.execute(
+                "UPDATE runs SET state=?,request_id=?,result_id=?,report_sha256=?,"
+                "report_semantic_digest=?,status=?,snapshot_current=?,stale_reason=?,"
+                "updated_at=? WHERE id=?",
+                (
+                    state,
+                    report["request_id"],
+                    report.get("result_id"),
+                    hashlib.sha256(data).hexdigest(),
+                    self.semantic_digest(report),
+                    status,
+                    int(current),
+                    stale,
+                    self._time(),
+                    str(job.resource_id),
+                ),
+            )
+            connection.execute(
+                "UPDATE idempotency SET response_json=? WHERE resource_id=?",
+                (canonical_bytes(result).decode(), str(job.id)),
+            )
+            return self._row_at(connection, job_id)
+
+    def _historical_snapshot_matches(self: Workspace, job: Job) -> bool:
+        stored = self._row(self.workspace_snapshot_ref(job))
+        parent, _ = _open_chain(stored.path.parent)
+        try:
+            directory = os.open(
+                stored.path.name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=parent
+            )
+        finally:
+            os.close(parent)
+        try:
+            expected_artifacts = stored.artifacts
+            if set(job.input_json["artifact_digests"]) != expected_artifacts.keys() - {
+                "input.json"
+            }:
+                return False
+            return all(
+                self._file_digest(directory, name) == value
+                for name, value in expected_artifacts.items()
+            )
+        except (OSError, VeridirError):
+            return False
+        finally:
+            os.close(directory)
+
+    def workspace_snapshot_ref(self, job: Job) -> SnapshotRef:
+        from veridir.workspace import SnapshotRef
+
+        return SnapshotRef(
+            case_id=UUID(job.input_json["ref"]["case_id"]),
+            snapshot_id=job.input_json["ref"]["snapshot_id"],
+        )
+
+    def _time(self) -> str:
+        from veridir.jobs import _now
+
+        return _now()
+
     def _file_digest_checked(self, path: Path) -> str:
         fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW)
         try:
@@ -930,8 +1287,11 @@ class Workspace:
         finally:
             os.close(fd)
 
+    def open_snapshot(self, ref: SnapshotRef) -> AbstractContextManager[SnapshotContext]:
+        return self._open_snapshot(ref)
+
     @contextmanager
-    def open_snapshot(self, ref: SnapshotRef) -> Iterator[SnapshotContext]:
+    def _open_snapshot(self, ref: SnapshotRef) -> Iterator[SnapshotContext]:
         stored = self._row(ref)
         self.assert_snapshot_current(ref)
         bundle = load_case(stored.path / "case.db", stored.path / "audit.jsonl")
