@@ -1,3 +1,4 @@
+import hashlib
 import json
 import sqlite3
 import threading
@@ -109,10 +110,10 @@ def test_restart_reconciles_lease_without_unknown_provider_replay(
         )
     recovered = restarted.recover(now=now)
     assert [job.id for job in recovered] == [expired.id]
-    assert recovered[0].state == "interrupted"
+    assert recovered[0].state == "queued"
     with queue.workspace.store.transaction() as connection:
         connection.execute(
-            "UPDATE jobs SET state='queued',lease_until=NULL,worker_id=NULL WHERE id=?",
+            "UPDATE jobs SET lease_until=NULL,worker_id=NULL WHERE id=? AND state='queued'",
             (str(expired.id),),
         )
     assert restarted.claim_next(now=now).id == expired.id
@@ -168,8 +169,10 @@ def test_crash_before_publish_preserves_old_artifact(
     monkeypatch.setattr(veridir.case_jobs, "build_workspace_report", real_build)
     restarted = JobQueue(queue.workspace)
     recovered = restarted.recover(now=datetime(2027, 1, 1, tzinfo=UTC))
-    assert [job.state for job in recovered] == ["interrupted"]
-    assert recovered[0].error_code == "REPORT_IDENTITY_CONFLICT"
+    assert [job.state for job in recovered] == ["queued"]
+    completed = restarted.execute(restarted.claim_next(now=datetime(2027, 1, 1, tzinfo=UTC)))
+    assert completed.state == "degraded"
+    assert completed.resource_id == queued.resource_id
     assert restarted.recover() == []
 
 
@@ -194,7 +197,7 @@ def test_crash_after_publish_reconciles_exact_job_tuple(
     original = paths[0].read_bytes()
     monkeypatch.setattr(queue.workspace, "commit_job", real_commit)
     restarted = JobQueue(queue.workspace)
-    recovered = restarted.recover()
+    recovered = restarted.recover(now=datetime(2027, 1, 1, tzinfo=UTC))
     assert [job.state for job in recovered] == ["degraded"]
     assert recovered[0].version > committed.version
     assert paths[0].read_bytes() == original
@@ -240,8 +243,13 @@ def test_orphan_identity_conflicts_interrupted_without_overwrite(tmp_path: Path)
     )
     from veridir.canonical import canonical_bytes, digest
 
+    bound = {
+        **claimed.input_json,
+        "core_request_id": report.data["request_id"],
+        "report_sha256": hashlib.sha256(canonical_bytes(report.data) + b"\n").hexdigest(),
+        "report_semantic_digest": queue.workspace.semantic_digest(report.data),
+    }
     with queue.workspace.store.transaction() as connection:
-        bound = {**claimed.input_json, "core_request_id": report.data["request_id"]}
         connection.execute(
             "UPDATE jobs SET state='publishing',input_json=?,input_digest=?,"
             "version=version+1 WHERE id=?",
@@ -269,16 +277,17 @@ def test_orphan_identity_conflicts_interrupted_without_overwrite(tmp_path: Path)
             changed[field] = {**changed[field], "sqlite": "wrong"}
         path.write_text(json.dumps(changed) + "\n")
         path.chmod(0o600)
-        recovered = JobQueue(queue.workspace).recover()[0]
+        recovered = JobQueue(queue.workspace).recover(now=datetime(2027, 1, 1, tzinfo=UTC))[0]
         assert recovered.state == "interrupted"
         assert recovered.error_code == "REPORT_IDENTITY_CONFLICT"
         assert path.read_bytes() != original or field == "counterfactual"
         path.write_bytes(original)
         with queue.workspace.store.transaction() as connection:
             connection.execute(
-                "UPDATE jobs SET state='publishing',version=version+1 WHERE id=?", (str(queued.id),)
+                "UPDATE jobs SET state='publishing',lease_until=0,version=version+1 WHERE id=?",
+                (str(queued.id),),
             )
-    recovered = JobQueue(queue.workspace).recover()[0]
+    recovered = JobQueue(queue.workspace).recover(now=datetime(2027, 1, 1, tzinfo=UTC))[0]
     assert recovered.state == "degraded"
     assert path.read_bytes() == original
 
@@ -293,8 +302,14 @@ def test_stale_worker_cannot_publish_or_commit(tmp_path: Path) -> None:
     report = build_workspace_report(
         queue.workspace, ref, counterfactual=False, run_id=str(queued.resource_id)
     )
+
+    bound = {
+        **claimed.input_json,
+        "core_request_id": report.data["request_id"],
+        "report_sha256": hashlib.sha256(canonical_bytes(report.data) + b"\n").hexdigest(),
+        "report_semantic_digest": queue.workspace.semantic_digest(report.data),
+    }
     with queue.workspace.store.transaction() as connection:
-        bound = {**claimed.input_json, "core_request_id": report.data["request_id"]}
         connection.execute(
             "UPDATE jobs SET state='publishing',input_json=?,input_digest=?,"
             "version=version+1 WHERE id=?",
@@ -354,8 +369,13 @@ def test_orphan_changed_snapshot_recovers_historical_artifact_as_stale(tmp_path:
     # Use the real transition; file publication occurs before the simulated process loss.
     from veridir.canonical import canonical_bytes, digest
 
+    bound = {
+        **claimed.input_json,
+        "core_request_id": report.data["request_id"],
+        "report_sha256": hashlib.sha256(canonical_bytes(report.data) + b"\n").hexdigest(),
+        "report_semantic_digest": queue.workspace.semantic_digest(report.data),
+    }
     with queue.workspace.store.transaction() as connection:
-        bound = {**claimed.input_json, "core_request_id": report.data["request_id"]}
         connection.execute(
             "UPDATE jobs SET state='publishing',input_json=?,input_digest=?,"
             "version=version+1 WHERE id=?",
@@ -377,7 +397,7 @@ def test_orphan_changed_snapshot_recovers_historical_artifact_as_stale(tmp_path:
         / ref.snapshot_id.removeprefix("sha256:")
     )
     (archive / "claims.json").write_bytes((archive / "claims.json").read_bytes() + b"\n")
-    result = JobQueue(queue.workspace).recover()[0]
+    result = JobQueue(queue.workspace).recover(now=datetime(2027, 1, 1, tzinfo=UTC))[0]
     assert result.state == "degraded"
     with queue.workspace.store.connect() as connection:
         run = connection.execute(
@@ -415,13 +435,12 @@ def test_orphan_recovery_does_not_assert_current_snapshot(
         "build_workspace_report",
         lambda *args, **kwargs: (_ for _ in ()).throw(AssertionError("evaluation attempted")),
     )
-    result = queue.recover()[0]
+    result = queue.recover(now=datetime(2027, 1, 1, tzinfo=UTC))[0]
     assert result.state == "degraded"
     assert report.data["request_id"] in path.read_text()
 
 
 def _publish_only(queue: JobQueue, claimed: Job) -> SubmittedReport:
-    from veridir.canonical import canonical_bytes, digest
     from veridir.report import build_workspace_report
 
     report = build_workspace_report(
@@ -433,7 +452,14 @@ def _publish_only(queue: JobQueue, claimed: Job) -> SubmittedReport:
         counterfactual=False,
         run_id=str(claimed.resource_id),
     )
-    bound = {**claimed.input_json, "core_request_id": report.data["request_id"]}
+    from veridir.canonical import canonical_bytes, digest
+
+    bound = {
+        **claimed.input_json,
+        "core_request_id": report.data["request_id"],
+        "report_sha256": hashlib.sha256(canonical_bytes(report.data) + b"\n").hexdigest(),
+        "report_semantic_digest": queue.workspace.semantic_digest(report.data),
+    }
     with queue.workspace.store.transaction() as connection:
         connection.execute(
             "UPDATE jobs SET state='publishing',input_json=?,input_digest=?,"
@@ -590,6 +616,114 @@ def test_recovery_does_not_read_or_touch_foreign_artifact_paths(
         expected_worker_id=victim.worker_id,
     )
     assert result.version > victim.version
+
+
+def test_orphan_rejects_modified_claim_verdict(tmp_path: Path) -> None:
+    queue, ref = _queue(tmp_path)
+    queued = queue.enqueue_verify(ref, key="0123456789abcdef")
+    report = _publish_only(queue, queue.claim_next())
+    path = _report_paths(queue)[0]
+    original = path.read_bytes()
+    changed = dict(report.data)
+    changed["claims"] = [dict(item) for item in report.data["claims"]]
+    for claim in changed["claims"]:
+        claim["verdict"] = "grounded"
+    path.write_bytes(json.dumps(changed).encode() + b"\n")
+    path.chmod(0o600)
+    recovered = queue.recover(now=datetime(2027, 1, 1, tzinfo=UTC))[0]
+    assert recovered.state == "interrupted"
+    assert recovered.error_code == "REPORT_IDENTITY_CONFLICT"
+    path.write_bytes(original)
+    restored = queue.get(queued.id)
+    assert restored.state == "interrupted"
+    assert queue.recover() == []
+
+
+def test_recovery_skips_live_leases_and_preserves_terminal_runs(tmp_path: Path) -> None:
+    queue, ref = _queue(tmp_path)
+    queued = queue.enqueue_verify(ref, key="0123456789abcdef")
+    now = datetime(2026, 1, 1, tzinfo=UTC)
+    queue.claim_next(now=now)
+    live_until = now.timestamp() * 1000 + 300_000
+    from uuid import uuid4
+
+    with queue.workspace.store.transaction() as connection:
+        connection.execute("UPDATE jobs SET state='publishing' WHERE id=?", (str(queued.id),))
+        connection.execute(
+            "UPDATE jobs SET id=?,dedupe_key=?,state='interrupted' WHERE id=?",
+            (str(uuid4()), f"foreign:{uuid4()}", str(queued.id)),
+        )
+        lease = connection.execute(
+            "SELECT lease_until,state FROM jobs WHERE resource_id=?", (str(queued.resource_id),)
+        ).fetchone()
+    assert queue.recover(now=now) == []
+    assert lease["lease_until"] == live_until
+    assert lease["state"] == "interrupted"
+
+
+def test_manually_interrupted_job_does_not_flip_committed_run(tmp_path: Path) -> None:
+    queue, ref = _queue(tmp_path)
+    queued = queue.enqueue_verify(ref, key="0123456789abcdef")
+    completed = queue.execute(queue.claim_next())
+    assert completed.state == "degraded"
+    victim = queue.get(queued.id)
+    with queue.workspace.store.transaction() as connection:
+        before = dict(
+            connection.execute(
+                "SELECT * FROM runs WHERE id=?", (str(queued.resource_id),)
+            ).fetchone()
+        )
+    with queue.workspace.store.transaction() as connection:
+        queue.workspace._interrupt_row(connection, victim, "STALE_RECOVERY")
+    assert queue.get(queued.id).state == "degraded"
+    with queue.workspace.store.connect() as connection:
+        assert (
+            dict(
+                connection.execute(
+                    "SELECT * FROM runs WHERE id=?", (str(queued.resource_id),)
+                ).fetchone()
+            )
+            == before
+        )
+
+
+def test_expired_manual_no_artifact_requeues_same_identity_and_completes(tmp_path: Path) -> None:
+    queue, ref = _queue(tmp_path)
+    queued = queue.enqueue_verify(ref, key="0123456789abcdef")
+    queue.claim_next(now=datetime(2026, 1, 1, tzinfo=UTC))
+    recovered = JobQueue(queue.workspace).recover(now=datetime(2026, 1, 1, minute=6, tzinfo=UTC))
+    assert recovered[0].state == "queued"
+    assert recovered[0].resource_id == queued.resource_id
+    assert recovered[0].id == queued.id
+    assert recovered[0].worker_id is None
+    completed = queue.execute(queue.claim_next(now=datetime(2026, 1, 1, minute=7, tzinfo=UTC)))
+    assert completed.state == "degraded"
+    assert queue.enqueue_verify(ref, key="0123456789abcdef").id == queued.id
+    assert len(_report_paths(queue)) == 1
+
+
+def test_heartbeat_uses_live_clock_when_not_injected(tmp_path: Path) -> None:
+    queue, ref = _queue(tmp_path)
+    queued = queue.enqueue_verify(ref, key="0123456789abcdef")
+    early = datetime(2026, 1, 1, tzinfo=UTC)
+    queue.claim_next(now=early)
+    current = datetime.now(UTC)
+    queue.heartbeat(queue.get(queued.id))
+    renewed = queue.get(queued.id)
+    assert renewed.lease_until > early.timestamp() * 1000 + 300_000
+    assert renewed.lease_until >= int(current.timestamp() * 1000) + 300_000
+
+
+def test_heartbeat_can_renew_publishing_lease(tmp_path: Path) -> None:
+    queue, ref = _queue(tmp_path)
+    queued = queue.enqueue_verify(ref, key="0123456789abcdef")
+    report = _publish_only(queue, queue.claim_next())
+    claimed = queue.get(queued.id)
+    queue.heartbeat(claimed)
+    renewed = queue.get(queued.id)
+    assert renewed.state == "publishing"
+    assert renewed.lease_until > claimed.lease_until
+    assert report.data["request_id"]
 
 
 def test_idempotency_rejects_changed_body_and_cancel_before_claim(tmp_path: Path) -> None:

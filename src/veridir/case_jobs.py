@@ -88,7 +88,14 @@ def execute_job(queue: JobQueue, job: Job) -> Job:
 
 def _publish(queue: JobQueue, job: Job, report: SubmittedReport) -> Job:
     with queue.workspace.store.transaction() as connection:
-        bound_input = {**job.input_json, "core_request_id": report.data["request_id"]}
+        from hashlib import sha256
+
+        bound_input = {
+            **job.input_json,
+            "core_request_id": report.data["request_id"],
+            "report_sha256": sha256(canonical_bytes(report.data) + b"\n").hexdigest(),
+            "report_semantic_digest": queue.workspace.semantic_digest(report.data),
+        }
         changed = connection.execute(
             "UPDATE jobs SET state='publishing',input_json=?,input_digest=?,"
             "version=version+1,updated_at=? "
@@ -115,6 +122,7 @@ def _publish(queue: JobQueue, job: Job, report: SubmittedReport) -> Job:
         published = _row_job(
             connection.execute("SELECT * FROM jobs WHERE id=?", (str(job.id),)).fetchone()
         )
+    queue.heartbeat(published)
     try:
         path = queue.workspace.publish_new_artifact(
             published.id,
@@ -128,6 +136,7 @@ def _publish(queue: JobQueue, job: Job, report: SubmittedReport) -> Job:
         with queue.workspace.store.transaction() as connection:
             queue.workspace._interrupt_row(connection, published, error.code)
         return queue.get(job.id)
+    queue.heartbeat(published)
     return queue.workspace.commit_job(
         published.id,
         expected_job_version=published.version,

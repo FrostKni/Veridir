@@ -289,6 +289,8 @@ class Workspace:
         flags = os.O_RDONLY | os.O_NOFOLLOW
         try:
             fd = os.open(path, flags) if descriptor is None else descriptor
+        except FileNotFoundError as exc:
+            raise VeridirError("REPORT_NOT_FOUND", "Archived artifact is missing") from exc
         except OSError as exc:
             raise VeridirError("INPUT_CHANGED", "Archived artifact cannot be opened") from exc
         try:
@@ -937,13 +939,35 @@ class Workspace:
     def _interrupt_row(self: Workspace, connection: sqlite3.Connection, job: Job, code: str) -> Job:
         from veridir.jobs import _now
 
-        connection.execute(
+        changed = connection.execute(
             "UPDATE jobs SET state='interrupted',error_code=?,lease_until=NULL,version=version+1,"
-            "updated_at=? WHERE id=? AND version=?",
+            "updated_at=? WHERE id=? AND version=? "
+            "AND state IN ('running','publishing','interrupted')",
             (code, _now(), str(job.id), job.version),
         )
+        if changed.rowcount != 1:
+            return self._row_at(connection, job.id)
         connection.execute(
-            "UPDATE runs SET state='interrupted',updated_at=? WHERE id=?",
+            "UPDATE runs SET state='interrupted',updated_at=? WHERE id=? "
+            "AND state IN ('running','publishing','interrupted')",
+            (_now(), str(job.resource_id)),
+        )
+        return self._row_at(connection, job.id)
+
+    def _queue_missing_manual_artifact(self, connection: sqlite3.Connection, job: Job) -> Job:
+        from veridir.jobs import _now
+
+        changed = connection.execute(
+            "UPDATE jobs SET state='queued',worker_id=NULL,lease_until=NULL,"
+            "error_code=NULL,version=version+1,updated_at=? WHERE id=? AND version=? "
+            "AND state IN ('running','publishing','interrupted')",
+            (_now(), str(job.id), job.version),
+        )
+        if changed.rowcount != 1:
+            return self._row_at(connection, job.id)
+        connection.execute(
+            "UPDATE runs SET state='queued',updated_at=? WHERE id=? "
+            "AND state IN ('running','publishing','interrupted')",
             (_now(), str(job.resource_id)),
         )
         return self._row_at(connection, job.id)
@@ -1188,10 +1212,26 @@ class Workspace:
                 report = loads_value(data.decode())
                 if not isinstance(report, dict):
                     raise VeridirError("REPORT_IDENTITY_CONFLICT", "Historical report is malformed")
+                if not isinstance(job.input_json.get("report_sha256"), str) or not isinstance(
+                    job.input_json.get("report_semantic_digest"), str
+                ):
+                    raise VeridirError(
+                        "REPORT_IDENTITY_CONFLICT", "Report identity was not bound before publish"
+                    )
                 self._check_provenance(job.input_json, report)
+                if hashlib.sha256(data).hexdigest() != job.input_json["report_sha256"]:
+                    raise VeridirError("REPORT_IDENTITY_CONFLICT", "Historical report bytes differ")
+                if self.semantic_digest(report) != job.input_json["report_semantic_digest"]:
+                    raise VeridirError(
+                        "REPORT_IDENTITY_CONFLICT", "Historical report evaluation data differs"
+                    )
                 if report.get("run_status") not in {"complete", "degraded"}:
                     raise VeridirError("REPORT_IDENTITY_CONFLICT", "Historical status is invalid")
-            except (OSError, UnicodeError, ValueError, TypeError, KeyError, VeridirError):
+            except VeridirError as error:
+                if error.code == "REPORT_NOT_FOUND" and job.kind == "verify":
+                    return self._queue_missing_manual_artifact(connection, job)
+                return self._interrupt_row(connection, job, "REPORT_IDENTITY_CONFLICT")
+            except (OSError, UnicodeError, ValueError, TypeError, KeyError):
                 return self._interrupt_row(connection, job, "REPORT_IDENTITY_CONFLICT")
             ref = self.workspace_snapshot_ref(job)
             # Descriptor-only historical check: do not call the live freshness guard after a crash.

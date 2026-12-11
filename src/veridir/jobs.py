@@ -169,7 +169,13 @@ class JobQueue:
                     if {
                         key: value
                         for key, value in existing.input_json.items()
-                        if key not in {"run_id", "core_request_id"}
+                        if key
+                        not in {
+                            "run_id",
+                            "core_request_id",
+                            "report_sha256",
+                            "report_semantic_digest",
+                        }
                     } != {key: value for key, value in input_data.items() if key != "run_id"}:
                         raise VeridirError(
                             "IDEMPOTENCY_KEY_REUSED", "Scheduled identity has different input"
@@ -304,11 +310,11 @@ class JobQueue:
             self.heartbeat_interval = 30.0
 
     def heartbeat(self, job: Job, *, now: datetime | None = None) -> None:
-        epoch_ms = int((now or self._now).timestamp() * 1000)
+        epoch_ms = int((now or datetime.now(UTC)).timestamp() * 1000)
         with self.workspace.store.transaction() as connection:
             changed = connection.execute(
                 "UPDATE jobs SET lease_until=?,updated_at=? WHERE id=? "
-                "AND state IN ('running','cancel_requested') "
+                "AND state IN ('running','publishing','cancel_requested') "
                 "AND worker_id=? AND version=?",
                 (epoch_ms + 300_000, _now(), str(job.id), self.worker_id, job.version),
             )
@@ -319,34 +325,31 @@ class JobQueue:
         epoch_ms = int((now or datetime.now(UTC)).timestamp() * 1000)
         with self.workspace.store.connect() as connection:
             rows = connection.execute(
-                "SELECT * FROM jobs WHERE state IN ('publishing','running','interrupted') "
+                "SELECT * FROM jobs WHERE state IN ('publishing','running') "
+                "OR (state='interrupted' AND lease_until IS NOT NULL) "
                 "ORDER BY CASE state WHEN 'publishing' THEN 0 ELSE 1 END,created_at,id"
             ).fetchall()
         jobs = [_row_job(row) for row in rows]
         recovered: list[Job] = []
         for job in jobs:
+            if job.lease_until is not None and job.lease_until > epoch_ms:
+                continue
             if job.kind != "verify":
                 if job.state != "interrupted":
                     with self.workspace.store.transaction() as connection:
                         self.workspace._interrupt_row(connection, job, "JOB_KIND_UNSUPPORTED")
                     recovered.append(self.get(job.id))
                 continue
-            if job.state == "publishing" or (
-                job.state == "running" and (job.lease_until or 0) <= epoch_ms
-            ):
-                # Presence of an orphan reconciles history without a new evaluator invocation.
-                if (self.workspace.root / "runs" / str(job.resource_id) / "report.json").exists():
-                    recovered.append(
-                        self.workspace.reconcile_orphan_artifact(
-                            job.id,
-                            expected_job_version=job.version,
-                            expected_worker_id=job.worker_id,
-                        )
+            # Expired manual jobs with an orphan may recover historical bytes only according
+            # to their pre-publication binding. Never probe the report path before this boundary.
+            if job.state in {"publishing", "running", "interrupted"}:
+                recovered.append(
+                    self.workspace.reconcile_orphan_artifact(
+                        job.id,
+                        expected_job_version=job.version,
+                        expected_worker_id=job.worker_id,
                     )
-                else:
-                    with self.workspace.store.transaction() as connection:
-                        self.workspace._interrupt_row(connection, job, "REPORT_IDENTITY_CONFLICT")
-                    recovered.append(self.get(job.id))
+                )
         return recovered
 
     def cancel(self, job_id: UUID | str) -> Job:
