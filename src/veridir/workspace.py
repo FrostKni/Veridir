@@ -7,7 +7,7 @@ import stat
 import sys
 import tempfile
 import threading
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import AbstractContextManager, contextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -245,6 +245,7 @@ class Workspace:
                 raise
             raise VeridirError("WORKSPACE_LOCKED", "Workspace is already in use") from exc
         self.control_lock = lock_fd
+        self._registration_lock = threading.Lock()
 
     def close(self) -> None:
         if hasattr(self, "control_lock"):
@@ -613,7 +614,11 @@ class Workspace:
                 "Finalize SQLite and remove managed WAL/SHM before registration",
             )
         try:
-            uri = Path(f"/proc/self/fd/{pinned}").as_uri() + "?mode=ro"
+            if os.pread(pinned, 16, 0) != b"SQLite format 3\x00":
+                raise VeridirError(
+                    "INPUT_KIND_UNSUPPORTED",
+                    "Capture volatile evidence into a Mulder database before registration",
+                )
             uri = Path(f"/proc/self/fd/{pinned}").as_uri() + "?mode=ro"
             original = sqlite3.connect(uri, uri=True, timeout=5)
             original.execute("PRAGMA query_only=ON")
@@ -662,6 +667,7 @@ class Workspace:
         audit_jsonl: Path,
         claims: Path | None = None,
         manifest: Path | None = None,
+        before_commit: Callable[[sqlite3.Connection, CaseRegistration], None] | None = None,
     ) -> CaseRegistration:
         if not isinstance(label, str) or not label or len(label) > 200:
             raise VeridirError("INPUT_SCHEMA_ERROR", "Case label must be 1-200 characters")
@@ -914,8 +920,11 @@ class Workspace:
                             created_at,
                         ),
                     )
+                committed_registration = CaseRegistration(case_id=case_id, snapshot_id=snapshot_id)
+                if before_commit is not None:
+                    before_commit(connection, committed_registration)
             committed = True
-            return CaseRegistration(case_id=case_id, snapshot_id=snapshot_id)
+            return committed_registration
         finally:
             for fd in source_descriptors.values():
                 os.close(fd)

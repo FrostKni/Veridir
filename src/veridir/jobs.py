@@ -130,6 +130,7 @@ class JobQueue:
         run_id: UUID,
         operation: str,
         dedupe_key: str,
+        reject_active_replay: bool = False,
     ) -> Job:
         _key(key)
         input_data = self._input(ref, counterfactual, run_id)
@@ -160,6 +161,11 @@ class JobQueue:
                         raise VeridirError(
                             "REPORT_IDENTITY_CONFLICT", "Idempotency resource missing"
                         )
+                    if reject_active_replay and (
+                        row["state"]
+                        not in {"complete", "degraded", "failed", "interrupted", "cancelled"}
+                    ):
+                        raise VeridirError("JOB_IN_PROGRESS", "Verification job is still active")
                     return _row_job(row)
                 scheduled = connection.execute(
                     "SELECT * FROM jobs WHERE kind='verify' AND dedupe_key=?", (dedupe_key,)
@@ -240,11 +246,24 @@ class JobQueue:
                 raise VeridirError(
                     "IDEMPOTENCY_KEY_REUSED", "Idempotency key has a different request"
                 ) from None
+            if reject_active_replay and (
+                row["state"] not in {"complete", "degraded", "failed", "interrupted", "cancelled"}
+            ):
+                raise VeridirError("JOB_IN_PROGRESS", "Verification job is still active") from None
             return _row_job(row)
         return self.get(job_id)
 
-    def enqueue_verify(self, ref: SnapshotRef, counterfactual: bool = False, *, key: str) -> Job:
-        return self._enqueue(ref, counterfactual, key, uuid4(), "verify", f"verify:{key}")
+    def enqueue_verify(
+        self,
+        ref: SnapshotRef,
+        counterfactual: bool = False,
+        *,
+        key: str,
+        reject_active_replay: bool = False,
+    ) -> Job:
+        return self._enqueue(
+            ref, counterfactual, key, uuid4(), "verify", f"verify:{key}", reject_active_replay
+        )
 
     def enqueue_scheduled(
         self,

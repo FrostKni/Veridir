@@ -21,6 +21,7 @@ from veridir.settings import Settings
 from veridir.store import SCHEMA_VERSION
 from veridir.web.auth import api_principal, ui_session
 from veridir.web.errors import error_response, install_error_handlers, public_error
+from veridir.web.mutation_routes import router as mutation_router
 from veridir.web.read_routes import CursorCodec
 from veridir.web.read_routes import router as read_router
 from veridir.web.routes import router
@@ -155,6 +156,7 @@ def create_app(settings: Settings) -> FastAPI:
     app.add_middleware(CorrelationAndSecurityMiddleware)
     app.include_router(router)
     app.include_router(read_router)
+    app.include_router(mutation_router)
     app.state.pagination = CursorCodec(app.state.workspace)
 
     @app.get("/health", response_model=Health)

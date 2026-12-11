@@ -35,7 +35,7 @@ _CODES = {
     503: "service_unavailable",
 }
 _NOT_FOUND = {
-    "INPUT_NOT_FOUND", "JOB_NOT_FOUND", "EVIDENCE_NOT_FOUND", "REPORT_NOT_FOUND",
+    "INPUT_NOT_FOUND", "INPUT_UNSAFE", "JOB_NOT_FOUND", "EVIDENCE_NOT_FOUND", "REPORT_NOT_FOUND",
     "RUN_NOT_FOUND", "CASE_NOT_FOUND", "SNAPSHOT_NOT_FOUND", "EVALUATION_NOT_FOUND",
     "FINDING_NOT_FOUND",
 }
@@ -87,6 +87,8 @@ def public_error(exc: VeridirError | StarletteHTTPException) -> tuple[int, str, 
         status = 422
     elif exc.code in _CONFLICT:
         status = 409
+    elif exc.code in {"SNAPSHOT_CAPTURE_UNAVAILABLE", "WORKSPACE_LOCKED"}:
+        status = 503
     elif exc.code.endswith("RATE_LIMITED"):
         status = 429
     elif exc.code in {"provider_unavailable", "provider_timeout", "connection_failed"}:
