@@ -1,3 +1,5 @@
+import os
+import webbrowser
 from collections.abc import Callable
 from importlib import import_module
 from pathlib import Path
@@ -61,3 +63,64 @@ def verify(
         click.echo(f"{exc.code}: {exc.message}", err=True)
         raise click.exceptions.Exit(error_status) from exc
     raise click.exceptions.Exit(status)
+
+
+@cli.command()
+@click.option("--root", type=click.Path(path_type=Path))
+@click.option("--host", default="127.0.0.1", show_default=True)
+@click.option("--port", default=8000, type=click.IntRange(1, 65535), show_default=True)
+@click.option("--open", "open_browser", is_flag=True)
+@click.option("--provider-origin")
+@click.option("--provider-model")
+def serve(
+    root: Path | None,
+    host: str,
+    port: int,
+    open_browser: bool,
+    provider_origin: str | None,
+    provider_model: str | None,
+) -> None:
+    """Serve the authenticated workbench on one numeric loopback address."""
+    # Load server modules only after Click accepts this command; verify stays lightweight.
+    import uvicorn
+    from pydantic import ValidationError
+
+    from veridir.auth import AuthService
+    from veridir.settings import Settings, default_root
+    from veridir.web.app import create_app
+
+    try:
+        settings = Settings(
+            root=root if root is not None else default_root(),
+            host=host,
+            port=port,
+            operator_root=root.parent if root is not None else None,
+            provider_origin=provider_origin,
+            provider_model=provider_model,
+            api_key=os.environ.get("VERIDIR_API_KEY"),
+        )
+    except (ValueError, ValidationError) as exc:
+        raise click.ClickException("Server configuration is invalid") from exc
+    # Settings validates a numeric loopback before importing/creating a Uvicorn server.
+    try:
+        with AuthService.create_workspace(settings) as auth:
+            token = auth.bootstrap()
+        if token is not None:
+            click.echo(f"Bootstrap token: {token}")
+        url = f"http://{host}:{port}" if ":" not in host else f"http://[{host}]:{port}"
+        click.echo(url)
+        app = create_app(settings)
+        if open_browser:
+            webbrowser.open(url)
+        uvicorn.run(
+            app,
+            host=host,
+            port=port,
+            reload=False,
+            workers=1,
+            access_log=False,
+            proxy_headers=False,
+        )
+        app.state.auth.close()
+    except VeridirError as exc:
+        raise click.ClickException("Workspace could not be initialized") from exc

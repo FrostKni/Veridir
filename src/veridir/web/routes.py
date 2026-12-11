@@ -1,0 +1,89 @@
+from urllib.parse import parse_qs
+
+from fastapi import APIRouter, Request
+from fastapi.responses import Response
+
+from veridir.auth import IDLE_SECONDS, SESSION_COOKIE, client_address
+from veridir.errors import VeridirError
+from veridir.models import StrictModel
+from veridir.web.auth import require_csrf
+
+router = APIRouter()
+
+
+class LoginResponse(StrictModel):
+    csrf_token: str
+
+
+async def _form_token(request: Request) -> str:
+    content_length = request.headers.get("Content-Length")
+    if content_length is not None:
+        try:
+            if int(content_length) > 4096:
+                raise ValueError
+        except ValueError:
+            raise VeridirError("LOGIN_INVALID", "Login request is invalid") from None
+    chunks: list[bytes] = []
+    length = 0
+    async for chunk in request.stream():
+        length += len(chunk)
+        if length > 4096:
+            raise VeridirError("LOGIN_INVALID", "Login request is invalid")
+        chunks.append(chunk)
+    try:
+        form = parse_qs(
+            b"".join(chunks).decode("utf-8"),
+            keep_blank_values=True,
+            strict_parsing=True,
+            max_num_fields=2,
+        )
+    except (UnicodeDecodeError, ValueError):
+        raise VeridirError("LOGIN_INVALID", "Login request is invalid") from None
+    token = form.get("token", [])
+    if len(token) != 1:
+        raise VeridirError("LOGIN_INVALID", "Login request is invalid")
+    return token[0]
+
+
+@router.post("/login", response_model=LoginResponse)
+async def login(request: Request) -> Response:
+    origin = request.headers.get("Origin")
+    base = str(request.base_url).rstrip("/")
+    if origin is not None and origin.rstrip("/") != base:
+        raise VeridirError("CSRF_INVALID", "Login origin is not allowed")
+    content_type = request.headers.get("Content-Type", "").partition(";")[0].strip().lower()
+    if content_type != "application/x-www-form-urlencoded":
+        raise VeridirError("LOGIN_INVALID", "Login request is invalid")
+    token = await _form_token(request)
+    session = request.app.state.auth.login(client_address(request), token)
+    if session is None:
+        raise VeridirError("AUTHENTICATION_REQUIRED", "Authentication failed")
+    raw_token = session.raw_token
+    assert raw_token is not None
+    csrf = session.csrf_token
+    response = Response(
+        content=LoginResponse(csrf_token=csrf).model_dump_json(),
+        media_type="application/json",
+    )
+    response.set_cookie(
+        SESSION_COOKIE,
+        raw_token,
+        max_age=IDLE_SECONDS,
+        expires=IDLE_SECONDS,
+        path="/",
+        secure=False,
+        httponly=True,
+        samesite="strict",
+    )
+    response.headers["Cache-Control"] = "no-store"
+    return response
+
+
+@router.post("/logout", status_code=204)
+def logout(request: Request) -> Response:
+    require_csrf(request)
+    request.app.state.auth.revoke_session(request.cookies[SESSION_COOKIE])
+    response = Response(status_code=204)
+    response.delete_cookie(SESSION_COOKIE, path="/", httponly=True, samesite="strict")
+    response.headers["Cache-Control"] = "no-store"
+    return response

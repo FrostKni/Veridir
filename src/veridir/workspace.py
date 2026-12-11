@@ -218,9 +218,13 @@ class Workspace:
                 raise VeridirError(
                     "WORKSPACE_UNSAFE", "Workspace resource directory is not private"
                 )
-        self._write_json(
-            self.root / "config.json", {"schema": "veridir.workspace/1"}, overwrite=True
-        )
+        config_path = self.root / "config.json"
+        if config_path.exists() or config_path.is_symlink():
+            info = config_path.stat(follow_symlinks=False)
+            if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or info.st_nlink != 1:
+                raise VeridirError("WORKSPACE_UNSAFE", "Workspace configuration is unsafe")
+        else:
+            self._write_json(config_path, {"schema": "veridir.workspace/1"})
         self.store = Store(self.root)
         lock_fd = os.open(
             self.root / "control.lock",
