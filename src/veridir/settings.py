@@ -52,3 +52,17 @@ class Settings(StrictModel):
             raise ValueError("control root must be absolute")
         if self.operator_root is not None and not self.operator_root.is_absolute():
             raise ValueError("operator root must be absolute")
+        provider_values = (self.provider_origin, self.provider_model, self.api_key)
+        if any(value is not None for value in provider_values):
+            if not all(provider_values) or self.provider_origin is None:
+                raise ValueError(
+                    "provider origin, model and credential must be configured together"
+                )
+            from veridir.errors import VeridirError
+            from veridir.providers.structured import secure_url
+
+            # Import-lazy: core CLI verification has no server provider dependency.
+            try:
+                secure_url(self.provider_origin)
+            except VeridirError as exc:
+                raise ValueError("provider origin is not allowed") from exc

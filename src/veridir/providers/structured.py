@@ -79,23 +79,45 @@ def secure_url(base_url: str) -> str:
     return base_url.rstrip("/") + "/chat/completions"
 
 
-def parse_completion(
-    data: bytes, requested_model: str
-) -> tuple[Completion, ExtractionBatch | None]:
+class ParsedCompletion[Output: StrictModel](StrictModel):
+    completion: Completion
+    output: Output | None
+    requested_model: str
+    returned_model: str
+    raw_response_digest: str
+
+
+def parse_typed_completion[Output: StrictModel](
+    data: bytes, requested_model: str, output_model: type[Output]
+) -> ParsedCompletion[Output]:
+    import hashlib
+
     from veridir.strict_json import loads_value
 
     try:
         parsed = Completion.model_validate(loads_value(data.decode("utf-8")))
         if parsed.model != requested_model or len(parsed.choices) > 1:
             raise ValueError("unexpected model or choice count")
-        if not parsed.choices or parsed.choices[0].finish_reason == "length":
-            return parsed, None
-        content = parsed.choices[0].message.content
-        if parsed.choices[0].message.refusal or content is None:
-            return parsed, None
-        batch = ExtractionBatch.model_validate(loads_value(content))
-        return parsed, batch
+        output = None
+        if parsed.choices and parsed.choices[0].finish_reason != "length":
+            content = parsed.choices[0].message.content
+            if not parsed.choices[0].message.refusal and content is not None:
+                output = output_model.model_validate(loads_value(content))
+        return ParsedCompletion[Output](
+            completion=parsed,
+            output=output,
+            requested_model=requested_model,
+            returned_model=parsed.model,
+            raw_response_digest=hashlib.sha256(data).hexdigest(),
+        )
     except (ValidationError, VeridirError, UnicodeError, ValueError) as exc:
         raise VeridirError(
             "provider_invalid", "Structured provider response violated its schema"
         ) from exc
+
+
+def parse_completion(
+    data: bytes, requested_model: str
+) -> tuple[Completion, ExtractionBatch | None]:
+    parsed = parse_typed_completion(data, requested_model, ExtractionBatch)
+    return parsed.completion, parsed.output
