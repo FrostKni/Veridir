@@ -127,7 +127,7 @@ class AuthService:
             raise RuntimeError("authentication is not configured")
         try:
             _HASHER.verify(self._root_hash, token)
-        except (VerificationError, InvalidHashError):
+        except (VerificationError, InvalidHashError, UnicodeEncodeError):
             return False
         return True
 
@@ -223,6 +223,15 @@ class AuthService:
                 (session.id,),
             ).fetchone()
         return row is not None and hmac.compare_digest(row["csrf_sha256"], supplied_hash)
+
+    def expire_sessions(self, now: datetime | None = None) -> None:
+        current = self.settings.clock() if now is None else now
+        with self.workspace.store.transaction() as connection:
+            connection.execute(
+                "UPDATE sessions SET revoked_at=? "
+                "WHERE revoked_at IS NULL AND expires_at<=?",
+                (_timestamp(current), _timestamp(current)),
+            )
 
     def revoke_session(self, raw_token: str) -> None:
         with self.workspace.store.transaction() as connection:

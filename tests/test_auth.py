@@ -2,6 +2,7 @@ import hashlib
 import hmac
 import json
 from datetime import UTC, datetime, timedelta
+from email.utils import parsedate_to_datetime
 from pathlib import Path
 
 import pytest
@@ -164,6 +165,47 @@ def test_login_failures_have_safe_uniform_errors(
     assert "not-the-token" not in wrong.text
 
 
+def test_malformed_credentials_never_escape_input_or_reach_internal_error(
+    token_and_app: tuple[str, object], caplog: pytest.LogCaptureFixture
+) -> None:
+    token, app = token_and_app
+    caplog.set_level("ERROR")
+    with TestClient(app, raise_server_exceptions=False) as client:
+        login = client.post(
+            "/login",
+            content=b"token=%FF",
+            headers={"Content-Type": "application/x-www-form-urlencoded"},
+        )
+        api = client.get(
+            "/v1/cases", headers={b"Authorization": b"Bearer " + bytes([255])}
+        )
+    assert login.status_code == 401
+    assert api.status_code == 401
+    assert login.json()["error"]["code"] == "authentication_required"
+    assert api.json()["error"]["code"] == "authentication_required"
+    assert "Traceback" not in caplog.text
+    assert "do_not_echo" not in caplog.text
+
+
+def test_every_unknown_api_and_ui_path_requires_correct_auth_scheme(
+    token_and_app: tuple[str, object],
+) -> None:
+    token, app = token_and_app
+    with TestClient(app) as client:
+        assert client.get("/v1/not-a-route").status_code == 401
+        assert client.get("/ui/not-a-route").status_code == 401
+        authorized_not_found = client.post(
+            "/v1/cases/not-a-route", headers={"Authorization": f"Bearer {token}"}
+        )
+        assert authorized_not_found.status_code == 404
+        client.post("/login", data={"token": token})
+        assert client.get("/ui/not-a-route").status_code == 404
+        bearer_on_ui = client.get(
+            "/ui/not-a-route", headers={"Authorization": f"Bearer {token}"}
+        )
+        assert bearer_on_ui.status_code == 401
+
+
 def test_persistent_login_bucket_fifth_failure_locks_for_fifteen_minutes(tmp_path: Path) -> None:
     current = datetime(2026, 12, 11, tzinfo=UTC)
     settings = Settings(
@@ -190,7 +232,11 @@ def test_session_expires_after_twelve_idle_hours_and_tokens_are_hashed(tmp_path:
         token = auth.bootstrap()
     assert token is not None
     with TestClient(create_app(settings)) as client:
-        csrf = client.post("/login", data={"token": token}).json()["csrf_token"]
+        response = client.post("/login", data={"token": token})
+        raw_expiry = response.headers["set-cookie"].split("expires=")[1].split(";")[0]
+        expires = parsedate_to_datetime(raw_expiry)
+        assert expires == current + timedelta(hours=12)
+        csrf = response.json()["csrf_token"]
         raw_session = client.cookies["veridir_session"]
         with client.app.state.workspace.store.connect() as connection:
             row = connection.execute("SELECT * FROM sessions").fetchone()
@@ -238,6 +284,37 @@ def test_serve_rejects_non_loopback_before_uvicorn_and_bootstraps_once(
     assert token not in again.output
     assert "Bootstrap token:" not in again.output
     assert json.loads((tmp_path / "control" / "config.json").read_text())["auth"]["root_token_argon2"] == first  # noqa: E501
+
+
+def test_worker_uses_stop_event_and_revokes_expired_sessions_without_request(
+    tmp_path: Path,
+) -> None:
+    current = datetime(2026, 12, 11, tzinfo=UTC)
+    settings = Settings(
+        root=tmp_path / "control",
+        operator_root=tmp_path,
+        worker_enabled=True,
+        clock=lambda: current,
+    )
+    with AuthService.create_workspace(settings) as auth:
+        token = auth.bootstrap()
+        assert token is not None
+    with TestClient(create_app(settings)) as client:
+        client.post("/login", data={"token": token})
+        current += timedelta(hours=13)
+        client.app.state.worker_tick()
+        with client.app.state.workspace.store.connect() as connection:
+            assert connection.execute(
+                "SELECT revoked_at FROM sessions WHERE revoked_at IS NULL"
+            ).fetchone() is None
+        assert client.get("/ui/cases").status_code == 401
+        tick_seen: list[bool] = []
+        client.app.state.worker_queue.run_worker_once = lambda **kwargs: (
+            tick_seen.append(kwargs["stop_event"].is_set())
+        )
+        client.app.state.worker_work_once()
+        assert tick_seen == [False]
+    assert client.app.state.queue.stop_event is None
 
 
 def test_lifespan_starts_one_queue_worker_only_when_enabled(tmp_path: Path) -> None:

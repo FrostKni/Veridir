@@ -1,4 +1,5 @@
-from urllib.parse import parse_qs
+from datetime import UTC, timedelta
+from urllib.parse import parse_qs, unquote_to_bytes
 
 from fastapi import APIRouter, Request
 from fastapi.responses import Response
@@ -31,14 +32,15 @@ async def _form_token(request: Request) -> str:
             raise VeridirError("LOGIN_INVALID", "Login request is invalid")
         chunks.append(chunk)
     try:
+        decoded = unquote_to_bytes(b"".join(chunks)).decode("utf-8")
         form = parse_qs(
-            b"".join(chunks).decode("utf-8"),
+            decoded,
             keep_blank_values=True,
             strict_parsing=True,
             max_num_fields=2,
         )
     except (UnicodeDecodeError, ValueError):
-        raise VeridirError("LOGIN_INVALID", "Login request is invalid") from None
+        raise VeridirError("AUTHENTICATION_REQUIRED", "Login request is invalid") from None
     token = form.get("token", [])
     if len(token) != 1:
         raise VeridirError("LOGIN_INVALID", "Login request is invalid")
@@ -71,7 +73,7 @@ async def login(request: Request) -> Response:
         SESSION_COOKIE,
         raw_token,
         max_age=IDLE_SECONDS,
-        expires=IDLE_SECONDS,
+        expires=settings.clock().astimezone(UTC) + timedelta(seconds=IDLE_SECONDS),
         path="/",
         secure=False,
         httponly=True,

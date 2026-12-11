@@ -11,7 +11,7 @@ def api_principal(request: Request) -> Literal["local"]:
     if authorization is None or not authorization.startswith("Bearer "):
         raise VeridirError("AUTHENTICATION_REQUIRED", "Bearer authentication required")
     token = authorization.removeprefix("Bearer ")
-    if not token or not request.app.state.auth.verify_root_token(token):
+    if not request.app.state.auth.verify_root_token(token):
         raise VeridirError("AUTHENTICATION_REQUIRED", "Bearer authentication required")
     return "local"
 

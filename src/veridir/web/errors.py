@@ -59,6 +59,32 @@ def error_response(request: Request, status: int, code: str, message: str) -> JS
     return response
 
 
+def public_error(exc: VeridirError | StarletteHTTPException) -> tuple[int, str, str]:
+    if isinstance(exc, StarletteHTTPException):
+        status = exc.status_code if exc.status_code in _MESSAGES else 500
+        return status, _CODES[status], _MESSAGES[status]
+    if exc.code == "AUTHENTICATION_REQUIRED":
+        status = 401
+    elif exc.code in _NOT_FOUND or exc.code.endswith("_NOT_FOUND"):
+        status = 404
+    elif exc.code == "CSRF_INVALID":
+        status = 403
+    elif exc.code == "LOGIN_INVALID":
+        status = 422
+    elif exc.code in _CONFLICT:
+        status = 409
+    elif exc.code.endswith("RATE_LIMITED"):
+        status = 429
+    elif exc.code in {"provider_unavailable", "provider_timeout", "connection_failed"}:
+        status = 503
+    elif exc.code.endswith(("_UNAVAILABLE", "_TIMEOUT")):
+        status = 503
+    else:
+        status = 422
+    code = "authentication_required" if status == 401 else exc.code
+    return status, code, _MESSAGES[status]
+
+
 def install_error_handlers(app: FastAPI) -> None:
     @app.exception_handler(StarletteHTTPException)
     async def http_error(request: Request, exc: StarletteHTTPException) -> JSONResponse:
@@ -74,30 +100,8 @@ def install_error_handlers(app: FastAPI) -> None:
 
     @app.exception_handler(VeridirError)
     async def domain_error(request: Request, exc: VeridirError) -> JSONResponse:
-        if exc.code == "AUTHENTICATION_REQUIRED":
-            status = 401
-        elif exc.code in _NOT_FOUND or exc.code.endswith("_NOT_FOUND"):
-            status = 404
-        elif exc.code == "CSRF_INVALID":
-            status = 403
-        elif exc.code == "LOGIN_INVALID":
-            status = 422
-        elif exc.code in _CONFLICT:
-            status = 409
-        elif exc.code.endswith("RATE_LIMITED"):
-            status = 429
-        elif exc.code in {"provider_unavailable", "provider_timeout", "connection_failed"}:
-            status = 503
-        elif exc.code.endswith(("_UNAVAILABLE", "_TIMEOUT")):
-            status = 503
-        else:
-            status = 422
-        code = (
-            "authentication_required"
-            if status == 401 and request.url.path.startswith(("/v1/", "/ui/"))
-            else exc.code
-        )
-        return error_response(request, status, code, _MESSAGES[status])
+        status, code, message = public_error(exc)
+        return error_response(request, status, code, message)
 
     @app.exception_handler(Exception)
     async def internal_error(request: Request, exc: Exception) -> JSONResponse:
