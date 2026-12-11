@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from typing import Any, Literal
+from typing import TYPE_CHECKING, Any, Literal
 
 from pydantic import Field
 
@@ -14,6 +14,13 @@ from veridir.models import (
 )
 from veridir.references import evidence_tool_ids, source_query
 from veridir.workspace import SnapshotContext, SnapshotRef, Workspace
+
+if TYPE_CHECKING:
+    from veridir.investigation import (
+        InvestigationPreview,
+        LiteralQuery,
+        WindowPage,
+    )
 
 
 def _error(code: str, message: str) -> VeridirError:
@@ -175,6 +182,31 @@ class CaseReader:
                 sources=sources,
                 questions=list(context.bundle.questions),
             )
+
+    def search_windows(
+        self,
+        query: LiteralQuery,
+        *,
+        after: tuple[int, int] | None = None,
+        limit: int = 50,
+    ) -> WindowPage:
+        from veridir.investigation import search_windows
+
+        return search_windows(self, query, after=after, limit=limit)
+
+    def inspect_investigation(
+        self,
+        question_id: str | None = None,
+        *,
+        query: LiteralQuery | None = None,
+        after: tuple[int, int] | None = None,
+        limit: int = 50,
+    ) -> InvestigationPreview:
+        from veridir.investigation import inspect_investigation
+
+        return inspect_investigation(
+            self, question_id=question_id, query=query, after=after, limit=limit
+        )
 
     def read_window(self, source_id: int, window_id: int) -> EvidenceWindow:
         if (
