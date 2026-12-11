@@ -4,7 +4,7 @@ import logging
 import threading
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
-from typing import Annotated, Literal
+from typing import Annotated
 from uuid import uuid4
 
 from fastapi import Depends, FastAPI, Request, Response
@@ -21,6 +21,8 @@ from veridir.settings import Settings
 from veridir.store import SCHEMA_VERSION
 from veridir.web.auth import api_principal, ui_session
 from veridir.web.errors import error_response, install_error_handlers, public_error
+from veridir.web.read_routes import CursorCodec
+from veridir.web.read_routes import router as read_router
 from veridir.web.routes import router
 
 _HEADERS = {
@@ -34,10 +36,6 @@ _HEADERS = {
     ),
 }
 logger = logging.getLogger("veridir.worker")
-
-
-class CaseList(StrictModel):
-    cases: list[StrictModel]
 
 
 class Health(StrictModel):
@@ -156,6 +154,8 @@ def create_app(settings: Settings) -> FastAPI:
 
     app.add_middleware(CorrelationAndSecurityMiddleware)
     app.include_router(router)
+    app.include_router(read_router)
+    app.state.pagination = CursorCodec(app.state.workspace)
 
     @app.get("/health", response_model=Health)
     def health() -> Health:
@@ -166,11 +166,6 @@ def create_app(settings: Settings) -> FastAPI:
         with auth.workspace.store.connect() as connection:
             connection.execute("SELECT 1").fetchone()
         return Readiness(ready=True, schema_version=SCHEMA_VERSION)
-
-    @app.get("/v1/cases", response_model=CaseList)
-    def cases(principal: Annotated[Literal["local"], Depends(api_principal)]) -> CaseList:
-        assert principal == "local"
-        return CaseList(cases=[])
 
     @app.get("/ui/cases")
     def case_page(session: Annotated[Session, Depends(ui_session)]) -> dict[str, str]:

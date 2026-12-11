@@ -79,7 +79,7 @@ def test_api_requires_bearer_and_never_accepts_browser_cookie(
         assert malformed.status_code == 401
         valid = client.get("/v1/cases", headers={"Authorization": f"Bearer {token}"})
         assert valid.status_code == 200
-        assert valid.json() == {"cases": []}
+        assert valid.json() == {"cases": [], "next_after": None}
     expected = anonymous.json()
     expected["error"].pop("http_request_id")
     for response in (anonymous, cookie_only, malformed):

@@ -20,6 +20,7 @@ from veridir.models import (
     IngestionRecord,
     SourceRecord,
     WindowRecord,
+    validate_window_record,
 )
 from veridir.strict_json import loads_value
 
@@ -424,10 +425,7 @@ def _window(row: sqlite3.Row | WindowRecord, source: SourceRecord) -> WindowReco
             window = WindowRecord.model_validate(dict(row))
         except ValidationError as exc:
             raise VeridirError("INPUT_SCHEMA_ERROR", "Invalid window row") from exc
-    if window.window_id < 1 or window.source_id != source.source_id:
-        raise VeridirError("INPUT_SCHEMA_ERROR", "Invalid window identity")
-    if not 1 <= window.line_start <= window.line_end <= source.line_count:
-        raise VeridirError("INPUT_SCHEMA_ERROR", "Window exceeds source line range")
+    validate_window_record(window, source)
     return window
 
 
@@ -674,10 +672,12 @@ def iter_windows(bundle: CaseBundle, source_ids: list[int]) -> Iterator[WindowRe
                     continue
                 replacement = changed.get(original.window_id, original)
                 if replacement is not None:
+                    replacement = _window(replacement, source)
                     seen_ids.add(replacement.window_id)
                     yield replacement
             for window in sorted(changed.values(), key=lambda item: item.window_id if item else -1):
                 if window is not None and window.window_id not in seen_ids:
+                    window = _window(window, source)
                     seen_ids.add(window.window_id)
                     yield window
             continue

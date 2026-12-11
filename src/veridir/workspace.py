@@ -22,7 +22,7 @@ from veridir.canonical import canonical_bytes, digest
 from veridir.clock import format_timestamp
 from veridir.errors import VeridirError
 from veridir.manifest import CaseManifest, bind_manifest
-from veridir.models import CaseBundle, StrictModel
+from veridir.models import CaseBundle, StrictModel, validate_window_record
 from veridir.mulder import iter_windows, load_case
 from veridir.output import _open_chain
 from veridir.providers.manual import ManualProvider
@@ -1393,12 +1393,4 @@ class Workspace:
 
 
 def _validate_snapshot_windows(window: Any, source: Any) -> None:
-    # Task 5 will share this check with CaseBundle.window and mulder._window.
-    if (
-        isinstance(window.window_id, bool)
-        or window.window_id < 1
-        or window.source_id != source.source_id
-        or not 1 <= window.line_start <= window.line_end <= source.line_count
-        or len(window.raw_text.encode("utf-8")) > 4 * _MIB
-    ):
-        raise VeridirError("INPUT_SCHEMA_ERROR", "Stored window fails structural validation")
+    validate_window_record(window, source)

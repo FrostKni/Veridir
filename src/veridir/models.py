@@ -67,6 +67,22 @@ class WindowRecord(StrictModel):
     raw_text: str
 
 
+MAX_WINDOW_UTF8_BYTES = 4 * 1024 * 1024
+
+
+def validate_window_record(window: WindowRecord, source: SourceRecord) -> None:
+    from veridir.errors import VeridirError
+
+    if not isinstance(window, WindowRecord) or not isinstance(source, SourceRecord):
+        raise VeridirError("INPUT_SCHEMA_ERROR", "Invalid window row")
+    if window.window_id < 1 or window.source_id != source.source_id:
+        raise VeridirError("INPUT_SCHEMA_ERROR", "Invalid window identity")
+    if not 1 <= window.line_start <= window.line_end <= source.line_count:
+        raise VeridirError("INPUT_SCHEMA_ERROR", "Window exceeds source line range")
+    if len(window.raw_text.encode("utf-8")) > MAX_WINDOW_UTF8_BYTES:
+        raise VeridirError("INPUT_SCHEMA_ERROR", "Window exceeds 4 MiB UTF-8 limit")
+
+
 class FindingRecord(StrictModel):
     finding_id: str
     title: str
@@ -223,9 +239,9 @@ class CaseBundle:
             ).fetchone()
         if row is None:
             return None
-        if isinstance(row, sqlite3.Row):
-            return WindowRecord.model_validate(dict(row))
-        return row
+        from veridir.mulder import _window
+
+        return _window(row, self.sources[source_id])
 
     def cited_tool_closure(self, finding: FindingRecord) -> set[str]:
         seen: set[str] = set()

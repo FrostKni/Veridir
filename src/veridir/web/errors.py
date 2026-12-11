@@ -34,7 +34,11 @@ _CODES = {
     500: "internal_error",
     503: "service_unavailable",
 }
-_NOT_FOUND = {"INPUT_NOT_FOUND", "JOB_NOT_FOUND", "EVIDENCE_NOT_FOUND", "REPORT_NOT_FOUND"}
+_NOT_FOUND = {
+    "INPUT_NOT_FOUND", "JOB_NOT_FOUND", "EVIDENCE_NOT_FOUND", "REPORT_NOT_FOUND",
+    "RUN_NOT_FOUND", "CASE_NOT_FOUND", "SNAPSHOT_NOT_FOUND", "EVALUATION_NOT_FOUND",
+    "FINDING_NOT_FOUND",
+}
 _CONFLICT = {
     "IDEMPOTENCY_KEY_REUSED",
     "JOB_IN_PROGRESS",
@@ -65,6 +69,16 @@ def public_error(exc: VeridirError | StarletteHTTPException) -> tuple[int, str, 
         return status, _CODES[status], _MESSAGES[status]
     if exc.code == "AUTHENTICATION_REQUIRED":
         status = 401
+    elif exc.code in {
+        "INVALID_EVIDENCE_COORDINATES",
+        "INVALID_PAGINATION_CURSOR",
+        "PAGINATION_CURSOR_INVALID",
+    }:
+        status = 400 if exc.code == "INVALID_EVIDENCE_COORDINATES" else 422
+    elif exc.code in {"EVIDENCE_LIMIT_EXCEEDED", "WINDOW_TOO_LARGE"}:
+        status = 413
+    elif exc.code == "REPORT_INTEGRITY_ERROR":
+        status = 409
     elif exc.code in _NOT_FOUND or exc.code.endswith("_NOT_FOUND"):
         status = 404
     elif exc.code == "CSRF_INVALID":
