@@ -48,7 +48,9 @@ async def _form_token(request: Request) -> str:
 @router.post("/login", response_model=LoginResponse)
 async def login(request: Request) -> Response:
     origin = request.headers.get("Origin")
-    base = str(request.base_url).rstrip("/")
+    settings = request.app.state.settings
+    host = f"[{settings.host}]" if ":" in settings.host else settings.host
+    base = f"http://{host}:{settings.port}"
     if origin is not None and origin.rstrip("/") != base:
         raise VeridirError("CSRF_INVALID", "Login origin is not allowed")
     content_type = request.headers.get("Content-Type", "").partition(";")[0].strip().lower()

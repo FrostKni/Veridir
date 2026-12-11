@@ -95,8 +95,21 @@ def test_login_cookie_csrf_logout_and_strict_ui_boundary(
     with TestClient(app) as client:
         denied = client.post("/login", data={"token": token}, headers={"Origin": "https://attacker.invalid"})  # noqa: E501
         assert denied.status_code == 403
+        hostile_authority = client.post(
+            "/login",
+            data={"token": token},
+            headers={"Host": "attacker.invalid", "Origin": "http://attacker.invalid"},
+        )
+        assert hostile_authority.status_code == 403
         same_origin = client.post(
-            "/login", data={"token": token}, headers={"Origin": "http://testserver"}
+            "/login",
+            data={"token": token},
+            headers={"Host": "attacker.invalid", "Origin": "http://127.0.0.1:8000"},
+        )
+        assert same_origin.status_code == 200
+        client.cookies.clear()
+        same_origin = client.post(
+            "/login", data={"token": token}, headers={"Origin": "http://127.0.0.1:8000"}
         )
         assert same_origin.status_code == 200
         client.cookies.clear()
