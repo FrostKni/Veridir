@@ -74,6 +74,11 @@ def execute_job(queue: JobQueue, job: Job) -> Job:
 
         if candidate is not None and digest(candidate) != current.input_json["candidate_digest"]:
             raise VeridirError("REPORT_IDENTITY_CONFLICT", "Candidate binding changed")
+        if candidate is not None:
+            from veridir.workspace import assert_candidate_approval
+
+            with queue.workspace.store.connect() as connection:
+                assert_candidate_approval(connection, current.input_json)
         report = build_workspace_report(
             queue.workspace,
             ref,

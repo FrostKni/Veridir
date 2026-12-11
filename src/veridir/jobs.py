@@ -94,19 +94,12 @@ class JobQueue:
         self.agent_service: AgentProposalService | None = None
 
     def _candidate_is_approved(self, input_json: dict[str, Any]) -> bool:
-        proposal_id = input_json.get("candidate_id")
-        if proposal_id is None:
+        if input_json.get("candidate_id") is None:
             return True
+        from veridir.workspace import assert_candidate_approval
+
         with self.workspace.store.connect() as connection:
-            row = connection.execute(
-                "SELECT state,associated_run_id FROM proposals WHERE id=?", (proposal_id,)
-            ).fetchone()
-        if (
-            row is None
-            or row["state"] != "approved"
-            and row["associated_run_id"] != input_json["run_id"]
-        ):
-            raise VeridirError("REPORT_IDENTITY_CONFLICT", "Candidate proposal is not approved")
+            assert_candidate_approval(connection, input_json)
         return True
 
     def get(self, job_id: UUID | str) -> Job:

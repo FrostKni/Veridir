@@ -1166,6 +1166,7 @@ class Workspace:
             result = {"run_id": str(expected_run_id), "state": state}
             with self.store.transaction() as connection:
                 job = self._row_at(connection, job_id)
+                assert_candidate_approval(connection, job.input_json)
                 changed = connection.execute(
                     "UPDATE jobs SET state=?,result_json=?,error_code=NULL,"
                     "version=version+1,updated_at=? "
@@ -1271,6 +1272,10 @@ class Workspace:
             except VeridirError:
                 current = False
             stale = None if current else "vault_changed_after_publication"
+            try:
+                assert_candidate_approval(connection, job.input_json)
+            except VeridirError as error:
+                return self._interrupt_row(connection, job, error.code)
             state = "degraded" if report["run_status"] == "degraded" else "complete"
             status = int(state == "degraded")
             result = {"run_id": str(job.resource_id), "state": state}
@@ -1425,6 +1430,34 @@ class Workspace:
             bundle.close()
         finally:
             self.assert_snapshot_current(ref)
+
+
+def assert_candidate_approval(connection: sqlite3.Connection, input_data: dict[str, Any]) -> None:
+    candidate_id = input_data.get("candidate_id")
+    if candidate_id is None:
+        return
+    ref = input_data["ref"]
+    row = connection.execute(
+        "SELECT state,case_id,snapshot_id,candidate_digest FROM proposals WHERE id=?",
+        (candidate_id,),
+    ).fetchone()
+    decision = connection.execute(
+        "SELECT state FROM receipts WHERE payload_digest=? AND step='proposal_decision' "
+        "ORDER BY sequence DESC LIMIT 1",
+        (candidate_id,),
+    ).fetchone()
+    if (
+        row is None
+        or decision is None
+        or row["state"] != "approved"
+        or decision["state"] != "approved"
+        or row["case_id"] != ref["case_id"]
+        or row["snapshot_id"] != ref["snapshot_id"]
+        or row["candidate_digest"] != input_data.get("candidate_digest")
+    ):
+        raise VeridirError(
+            "AGENT_VERIFICATION_INVALID", "Candidate no longer has operator approval"
+        )
 
 
 def settle_candidate_report(

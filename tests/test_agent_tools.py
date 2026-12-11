@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import sqlite3
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import pytest
@@ -321,6 +322,7 @@ def test_decision_and_idempotency_are_one_atomic_operation(tmp_path: Path) -> No
     first = service.decide(proposal_id, "approved", actor="local", key="decision-key-0001")
     replay = service.decide(proposal_id, "approved", actor="local", key="decision-key-0001")
     assert first.state == first.decision == "approved"
+    assert first.decision_actor == "local"
     assert replay == first
     with pytest.raises(VeridirError) as changed:
         service.decide(proposal_id, "rejected", actor="local", key="decision-key-0001")
@@ -392,6 +394,132 @@ def test_candidate_commit_crash_is_settled_during_recovery(
     assert [job.id for job in recovered] == [queued.id]
     assert service.get(proposal_id).state == "grounded"
     assert len(list((store.root / "runs").glob("*/report.json"))) == 1
+
+
+def test_application_wires_agent_service_executor_and_job_route(tmp_path: Path) -> None:
+    from veridir.auth import AuthService
+    from veridir.web.app import create_app
+
+    _, _, base = workspace(tmp_path)
+    settings = base.model_copy(update={"root": tmp_path / "app"})
+    with AuthService.create_workspace(settings) as auth:
+        assert auth.bootstrap() is not None
+    app = create_app(settings)
+    assert app.state.queue.agent_service is app.state.agent_service
+    assert app.state.queue.agent_executor is not None
+    assert any(
+        mounted.path == "/ui/agent-jobs/{job_id}"
+        for included in app.routes
+        for mounted in getattr(getattr(included, "original_router", None), "routes", [])
+    )
+
+
+def test_approval_revocation_before_execution_publishes_nothing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    store, ref, settings = workspace(tmp_path)
+    service = AgentProposalService(store, settings)
+    preview = service.preview(ref, query=LiteralQuery(text=QUOTE), key="preview-revoked-01")
+    draft = ProposalDraft.model_validate(
+        {
+            "kind": "hypothesis",
+            "summary": "literal",
+            "citations": [locator()],
+            "candidate_claim": {
+                "finding_id": "f1",
+                "text": "literal",
+                "subject": {"kind": "process", "id": "spinlock.exe", "host_scope": "host-1"},
+                "predicate": "observed",
+                "expected_observation": QUOTE,
+                "evidence_refs": [locator()],
+            },
+        }
+    )
+    proposal_id = service.save_validated(
+        preview.preview_id,
+        [draft],
+        requested_model="proposal-model",
+        returned_model="proposal-model",
+    )[0]
+    service.decide(proposal_id, "approved", actor="local", key="decision-revoked-1")
+    queued = service.verify(proposal_id, key="verify-revoked-01")
+    service.decide(proposal_id, "rejected", actor="local", key="decision-reject-001")
+    queue = JobQueue(store)
+    import veridir.case_jobs
+
+    def must_not_generate(*args, **kwargs):
+        raise AssertionError("Revoked proposal reached report generation")
+
+    monkeypatch.setattr(veridir.case_jobs, "build_workspace_report", must_not_generate)
+    failed = queue.execute(queue.claim_next())
+    assert failed.state == "failed"
+    assert failed.error_code == "AGENT_VERIFICATION_INVALID"
+    assert list((store.root / "runs").glob("*/report.json")) == []
+    with store.store.connect() as connection:
+        assert (
+            connection.execute(
+                "SELECT state FROM runs WHERE id=?", (str(queued.resource_id),)
+            ).fetchone()[0]
+            == "failed"
+        )
+
+
+def test_approval_revocation_before_commit_interrupted_without_reexecution(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    store, ref, settings = workspace(tmp_path)
+    service = AgentProposalService(store, settings)
+    preview = service.preview(ref, query=LiteralQuery(text=QUOTE), key="preview-race-0001")
+    draft = ProposalDraft.model_validate(
+        {
+            "kind": "hypothesis",
+            "summary": "literal",
+            "citations": [locator()],
+            "candidate_claim": {
+                "finding_id": "f1",
+                "text": "literal",
+                "subject": {"kind": "process", "id": "spinlock.exe", "host_scope": "host-1"},
+                "predicate": "observed",
+                "expected_observation": QUOTE,
+                "evidence_refs": [locator()],
+            },
+        }
+    )
+    proposal_id = service.save_validated(
+        preview.preview_id,
+        [draft],
+        requested_model="proposal-model",
+        returned_model="proposal-model",
+    )[0]
+    service.decide(proposal_id, "approved", actor="local", key="decision-race-01")
+    queued = service.verify(proposal_id, key="verify-race-0001")
+    queue = JobQueue(store)
+    import veridir.case_jobs
+
+    real = veridir.case_jobs.build_workspace_report
+
+    def revoke_after_generation(*args, **kwargs):
+        report = real(*args, **kwargs)
+        service.decide(proposal_id, "rejected", actor="local", key="decision-revoke-race")
+        return report
+
+    monkeypatch.setattr(veridir.case_jobs, "build_workspace_report", revoke_after_generation)
+    pending = queue.execute(queue.claim_next())
+    assert pending.state == "publishing"
+    artifact = store.root / "runs" / str(queued.resource_id) / "report.json"
+    original = artifact.read_bytes()
+    recovery = JobQueue(store).recover(now=datetime.now(UTC) + timedelta(seconds=301))
+    assert len(recovery) == 1
+    assert recovery[0].state == "interrupted"
+    assert recovery[0].error_code == "AGENT_VERIFICATION_INVALID"
+    assert artifact.read_bytes() == original
+    with store.store.connect() as connection:
+        assert (
+            connection.execute(
+                "SELECT state FROM runs WHERE id=?", (str(queued.resource_id),)
+            ).fetchone()[0]
+            == "interrupted"
+        )
 
 
 def test_next_query_cannot_be_verified_or_executed(tmp_path: Path) -> None:
