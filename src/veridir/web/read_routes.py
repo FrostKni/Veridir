@@ -11,6 +11,7 @@ from typing import Annotated, Any, Literal, cast
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, Query, Request, Response
+from pydantic import ValidationError
 
 from veridir.analysis import (
     EvaluationEntry,
@@ -253,8 +254,15 @@ async def list_snapshots(
     return await asyncio.to_thread(read)
 
 
+def _snapshot_ref(case_id: UUID, snapshot_id: str) -> SnapshotRef:
+    try:
+        return SnapshotRef(case_id=case_id, snapshot_id=snapshot_id)
+    except ValidationError as exc:
+        raise VeridirError("SNAPSHOT_NOT_FOUND", "Snapshot does not belong to this case") from exc
+
+
 def _reader(request: Request, case_id: UUID, snapshot_id: str) -> CaseReader:
-    return CaseReader(workspace_of(request), SnapshotRef(case_id=case_id, snapshot_id=snapshot_id))
+    return CaseReader(workspace_of(request), _snapshot_ref(case_id, snapshot_id))
 
 
 @router.get("/v1/cases/{case_id}/snapshots/{snapshot_id}", response_model=SnapshotRecord)
@@ -265,7 +273,7 @@ async def get_snapshot(
 
     def read() -> SnapshotRecord:
         workspace = workspace_of(request)
-        stored = workspace._row(SnapshotRef(case_id=case_id, snapshot_id=snapshot_id))
+        stored = workspace._row(_snapshot_ref(case_id, snapshot_id))
         # Optional artifacts are keyed by registered identity, never client filenames.
         with workspace.store.connect() as connection:
             row = connection.execute(

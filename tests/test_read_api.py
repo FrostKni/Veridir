@@ -421,6 +421,95 @@ def test_stored_window_row_violations_are_not_returned_as_evidence(
     assert "raw" not in response.text and "<script>" not in response.text
 
 
+def test_report_rejects_altered_logical_case_identity(tmp_path: Path) -> None:
+    token, app, queue, job = _application(tmp_path)
+    path = queue.workspace.root / "runs" / str(job.resource_id) / "report.json"
+    data = json.loads(path.read_text())
+    original = data["input"]["logical_case_digest"]
+    with queue.workspace.open_snapshot(queue.workspace.workspace_snapshot_ref(job)) as context:
+        for _ in context.bundle.windows([1]):
+            pass
+        context.bundle.update_case_digest()
+        assert original == context.bundle.logical_case_digest
+    data["input"]["logical_case_digest"] = "0" * 64
+    raw = canonical_bytes(data) + b"\n"
+    path.write_bytes(raw)
+    with queue.workspace.store.transaction() as connection:
+        connection.execute(
+            "UPDATE runs SET report_sha256=?,report_semantic_digest=? WHERE id=?",
+            (
+                hashlib.sha256(raw).hexdigest(),
+                queue.workspace.semantic_digest(data),
+                str(job.resource_id),
+            ),
+        )
+    with TestClient(app) as client:
+        response = client.get(f"/v1/runs/{job.resource_id}/report", headers=_headers(token))
+    assert response.status_code == 409
+    assert response.json()["error"]["code"] == "REPORT_INTEGRITY_ERROR"
+
+
+def test_large_source_report_identity_matches_core_consumption(tmp_path: Path) -> None:
+    from tests.fixture_case import build_tiny_case
+    from veridir.analysis import read_report
+    from veridir.auth import AuthService
+    from veridir.settings import Settings
+    from veridir.workspace import SnapshotRef
+
+    paths = build_tiny_case(tmp_path / "source")
+    with sqlite3.connect(paths["case"]) as connection:
+        connection.executemany(
+            "INSERT INTO windows VALUES (?,?,?,?,?,?)",
+            [
+                (number, 1, number, number, "2026-01-01T00:00:00Z", f"line {number}")
+                for number in range(4, 251)
+            ],
+        )
+        connection.execute("UPDATE sources SET line_count=250")
+    from tests.support import windows_hash
+
+    with sqlite3.connect(paths["case"]) as connection:
+        connection.execute("UPDATE sources SET windows_hash=?", (windows_hash(paths["case"], 1),))
+    audits = [json.loads(line) for line in paths["audit"].read_text().splitlines()]
+    root = next(item for item in audits if item["tool_call_id"] == "tc_source")
+    root["params"]["after_id"] = 0
+    root["params"]["limit"] = 250
+    next_page = dict(root)
+    next_page["tool_call_id"] = "tc_source_next"
+    next_page["params"] = dict(root["params"], after_id=250, limit=1)
+    next_page["sub_calls"] = []
+    audits.append(next_page)
+    paths["audit"].write_text("\n".join(json.dumps(item) for item in audits) + "\n")
+    manifest = json.loads(paths["manifest"].read_text())
+    manifest["case_db_sha256"] = None
+    manifest["audit_sha256"] = None
+    paths["manifest"].write_text(json.dumps(manifest) + "\n")
+    settings = Settings(root=tmp_path / "control", operator_root=tmp_path, worker_enabled=False)
+    with AuthService.create_workspace(settings) as auth:
+        registration = auth.workspace.register_case(
+            "large", paths["case"], paths["audit"], paths["claims"], paths["manifest"]
+        )
+    queue = JobQueue(auth.workspace)
+    queued = queue.enqueue_verify(SnapshotRef(**registration.model_dump()), key="0123456789abcdef")
+    assert queue.execute(queue.claim_next()).state == "degraded"
+    stored = read_report(auth.workspace, queued.resource_id).report
+    assert stored.run_status == "degraded"
+    assert any(item.verdict == "grounded" for item in stored.claims)
+
+
+def test_malformed_snapshot_paths_return_safe_not_found(tmp_path: Path) -> None:
+    token, app, _queue, job = _application(tmp_path)
+    with TestClient(app) as client:
+        for suffix in ("coverage", "", "findings", "sources/1/windows/1"):
+            response = client.get(
+                f"/v1/cases/{job.case_id}/snapshots/not-a-digest/{suffix}".rstrip("/"),
+                headers=_headers(token),
+            )
+            assert response.status_code == 404
+            assert response.json()["error"]["code"] == "SNAPSHOT_NOT_FOUND"
+            assert "Traceback" not in response.text
+
+
 def test_stored_window_size_has_public_413(tmp_path: Path) -> None:
     token, app, ref = _registered_window_failure(tmp_path, True, 501)
     with TestClient(app) as client:

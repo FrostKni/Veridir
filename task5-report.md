@@ -56,3 +56,22 @@ Success: no issues found in 37 source files
 ```
 
 Task 10 search/offline previews and all mutating routes remain intentionally outside Task 5. No browser/UI tests were run because Task 5 adds no HTML interface. No runtime dependency was added.
+
+## Independent review follow-up
+
+RED for a report whose SHA, semantic digest, run identity and snapshot inputs were consistent but whose `input.logical_case_digest` was replaced with zeroes: 200 before the correction; required `REPORT_INTEGRITY_ERROR`/409. A full original run showed that this identity folds the registered input-validation window consumption, rather than being merely a fresh loader's base digest.
+
+GREEN: `read_report` folds the exact validation-consumption closure of the current registered snapshot and compares it to the stored input digest, without invoking the evaluator or rebuilding a report. Supplemental real execution has 250 source rows and two complete bounded source-read calls, proving the first cited window remains included and the actual logical identity remains readable.
+
+RED for `/v1/cases/{case_id}/snapshots/not-a-digest/coverage`: 500 `internal_error` from `ValidationError`. GREEN: route construction validates a malformed digest before service access and emits safe `SNAPSHOT_NOT_FOUND`/404 for snapshot detail, coverage, findings and window routes. Removed the tautological request-ID self-check while preserving core/report comparison.
+
+Focused follow-up: `uv run pytest tests/test_read_api.py -q` -> 11 passed.
+
+Final follow-up gate after the large-source grounded-result assertion:
+
+```text
+uv run ruff check . && uv run mypy src && uv run pytest -q
+All checks passed!
+Success: no issues found in 37 source files
+251 passed in 29.52s
+```

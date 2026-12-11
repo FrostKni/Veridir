@@ -226,6 +226,14 @@ def read_report(workspace: Workspace, run_id: UUID) -> StoredRunReport:
         with workspace.open_snapshot(ref) as context:
             if context.bundle.case_id != data.get("case_id"):
                 raise _integrity()
+            # Registration consumed and validated this full window set during ingestion.
+            # Reproduce its input digest without rerunning verdicts or report generation.
+            for source_id in sorted(context.bundle.sources):
+                for _window in context.bundle.windows([source_id]):
+                    pass
+            context.bundle.update_case_digest()
+            if input_data["logical_case_digest"] != context.bundle.logical_case_digest:
+                raise _integrity()
         stored = StoredReport(
             raw=raw,
             report_sha256=run.report_sha256,
@@ -244,8 +252,6 @@ def read_report(workspace: Workspace, run_id: UUID) -> StoredRunReport:
             ],
         )
         _evaluation_entries(stored)
-        if any(value != run.request_id for value in [stored.request_id]):
-            raise _integrity()
         return StoredRunReport(
             run=run,
             report=stored,
