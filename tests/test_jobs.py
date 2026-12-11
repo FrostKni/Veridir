@@ -714,6 +714,38 @@ def test_heartbeat_uses_live_clock_when_not_injected(tmp_path: Path) -> None:
     assert renewed.lease_until >= int(current.timestamp() * 1000) + 300_000
 
 
+def test_wait_heartbeat_uses_actual_remaining_lease_deadline(tmp_path: Path) -> None:
+    queue, ref = _queue(tmp_path)
+    queued = queue.enqueue_verify(ref, key="0123456789abcdef")
+    queue.claim_next(now=datetime(2026, 1, 1, tzinfo=UTC))
+    now_ms = int(datetime.now(UTC).timestamp() * 1000)
+    with queue.workspace.store.transaction() as connection:
+        connection.execute(
+            "UPDATE jobs SET lease_until=? WHERE id=?",
+            (now_ms + 5_000, str(queued.id)),
+        )
+
+    class Stop:
+        def __init__(self) -> None:
+            self.waits: list[float] = []
+
+        def wait(self, timeout: float | None = None) -> bool:
+            if timeout is not None:
+                self.waits.append(timeout)
+            return True
+
+    stop = Stop()
+    queue._now = datetime(2026, 1, 1, tzinfo=UTC)
+    before_ms = int(datetime.now(UTC).timestamp() * 1000)
+    queue.stop_event = stop
+    completed = queue.execute(queue.get(queued.id))
+    queue.stop_event = None
+    assert completed.state == "degraded"
+    assert len(stop.waits) == 1
+    assert 0 < stop.waits[0] <= 5 / 3 + 0.1
+    assert queue.get(queued.id).lease_until >= before_ms + 300_000
+
+
 def test_heartbeat_can_renew_publishing_lease(tmp_path: Path) -> None:
     queue, ref = _queue(tmp_path)
     queued = queue.enqueue_verify(ref, key="0123456789abcdef")

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from datetime import UTC, datetime
 from typing import TYPE_CHECKING
 from uuid import UUID
 
@@ -72,7 +73,7 @@ def execute_job(queue: JobQueue, job: Job) -> Job:
             run_id=str(current.resource_id),
         )
         if queue.stop_event is not None:
-            remaining_ms = (current.lease_until or 0) - int(queue._now.timestamp() * 1000)
+            remaining_ms = (current.lease_until or 0) - int(datetime.now(UTC).timestamp() * 1000)
             queue.heartbeat_interval = min(max(remaining_ms / 3000, 0.0), 30.0)
             queue.stop_event.wait(queue.heartbeat_interval)
         queue.heartbeat(current)
