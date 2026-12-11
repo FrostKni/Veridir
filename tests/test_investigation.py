@@ -81,11 +81,23 @@ def test_search_casefold_unicode_offsets_and_unavailable_reasons(tmp_path: Path)
     workspace, ref, _ = _reader(tmp_path, update_db=update_db)
     reader = CaseReader(workspace, ref)
     unavailable = search_windows(reader, LiteralQuery(text="ss", case_sensitive=False))
-    assert [item.window.window.window_id for item in unavailable.windows] == [3]
-    assert unavailable.reasons == ["casefold_coordinate_unavailable"]
+    assert [item.window.window.window_id for item in unavailable.windows] == [2, 3]
+    assert unavailable.reasons == []
     available = search_windows(reader, LiteralQuery(text="SS", case_sensitive=False))
-    assert [(item.start, item.end) for item in available.windows] == [(6, 8)]
-    assert available.windows[0].window.window.raw_text == "hello SS"
+    assert [(item.start, item.end) for item in available.windows] == [(0, 1), (6, 8)]
+    assert available.windows[0].window.window.raw_text == "ß"
+
+
+def test_casefold_expanding_slice_offsets_and_duplicate_exact_match() -> None:
+    from veridir.investigation import _casefold_span
+
+    assert _casefold_span("hello SS", "ss") == (6, 8)
+    assert _casefold_span("hello ß", "SS") == (6, 7)
+    assert _casefold_span("ss", "ß") == (0, 2)
+    assert _casefold_span("i\u0307", "İ") == (0, 2)
+    assert _casefold_span("sßs", "ss") is None
+    assert _casefold_span("ß", "s") is None
+    assert _casefold_span("i", "İ") is None
 
 
 def test_question_preview_preserves_raw_resolution_and_coverage(tmp_path: Path) -> None:

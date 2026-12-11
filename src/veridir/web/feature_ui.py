@@ -88,7 +88,7 @@ def _choices(workspace: Workspace) -> list[dict[str, str]]:
 
 
 def _selected_ref(form_value: object) -> SnapshotRef:
-    parts = str(form_value).split("\n")
+    parts = str(form_value).replace("\r\n", "\n").split("\n")
     if len(parts) != 2 or not re.fullmatch(r"sha256:[0-9a-f]{64}", parts[1]):
         raise VeridirError("SNAPSHOT_NOT_FOUND", "Selected snapshot was not found")
     return SnapshotRef(case_id=_identifier(parts[0], "CASE_NOT_FOUND"), snapshot_id=parts[1])
@@ -237,6 +237,7 @@ async def investigation_page(
     request: Request,
     case_id: str | None = None,
     snapshot_id: str | None = None,
+    snapshot: str | None = None,
     query: str | None = None,
     case_sensitive: list[str] | None = None,
     source_ids: list[str] | None = None,
@@ -244,6 +245,10 @@ async def investigation_page(
     question_id: str | None = None,
 ) -> HTMLResponse:
     try:
+        ref = _selected_ref(snapshot) if snapshot is not None else None
+        if ref is not None:
+            case_id = str(ref.case_id)
+            snapshot_id = ref.snapshot_id
         context = await asyncio.to_thread(
             _investigation_context,
             request,

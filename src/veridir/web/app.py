@@ -22,6 +22,7 @@ from veridir.web.auth import api_principal, ui_session
 from veridir.web.benchmark_routes import router as benchmark_router
 from veridir.web.comparison_routes import router as comparison_router
 from veridir.web.errors import error_response, install_error_handlers, public_error
+from veridir.web.feature_ui import router as feature_ui_router
 from veridir.web.investigation_routes import router as investigation_router
 from veridir.web.mutation_routes import router as mutation_router
 from veridir.web.read_routes import CursorCodec
@@ -127,6 +128,13 @@ def create_app(settings: Settings) -> FastAPI:
     app.state.auth = auth
     app.state.workspace = auth.workspace
     app.state.queue = JobQueue(auth.workspace)
+    from veridir.agent_proposals import AgentProposalService, execute_agent_job
+
+    app.state.agent_service = AgentProposalService(app.state.workspace, settings)
+    app.state.queue.agent_service = app.state.agent_service
+    app.state.queue.agent_executor = lambda queue, job: execute_agent_job(
+        queue, job, app.state.agent_service
+    )
     install_error_handlers(app)
 
     class CorrelationAndSecurityMiddleware(BaseHTTPMiddleware):
@@ -143,14 +151,7 @@ def create_app(settings: Settings) -> FastAPI:
                     pass
                 elif request.url.path == "/ui" or request.url.path.startswith("/ui/"):
                     ui_session(request)
-                elif (
-                    request.method == "POST"
-                    and request.url.path == "/logout"
-                    and (
-                        request.headers.get("Content-Type", "").partition(";")[0].strip().lower()
-                        == "application/x-www-form-urlencoded"
-                    )
-                ):
+                elif request.method == "POST" and request.url.path == "/logout":
                     from veridir.web.ui import prepare_auth_form
 
                     await prepare_auth_form(request)
@@ -217,5 +218,11 @@ def create_app(settings: Settings) -> FastAPI:
     app.include_router(investigation_router)
     app.include_router(benchmark_router)
     app.include_router(schedule_router)
+    app.include_router(feature_ui_router)
+    from veridir.web.agent_routes import router as agent_router
+    from veridir.web.agent_routes import ui_router as agent_ui_router
+
+    app.include_router(agent_router)
+    app.include_router(agent_ui_router)
     app.include_router(ui_router)
     return app

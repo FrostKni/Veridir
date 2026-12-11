@@ -35,8 +35,15 @@ _CODES = {
     503: "service_unavailable",
 }
 _NOT_FOUND = {
-    "INPUT_NOT_FOUND", "INPUT_UNSAFE", "JOB_NOT_FOUND", "EVIDENCE_NOT_FOUND", "REPORT_NOT_FOUND",
-    "RUN_NOT_FOUND", "CASE_NOT_FOUND", "SNAPSHOT_NOT_FOUND", "EVALUATION_NOT_FOUND",
+    "INPUT_NOT_FOUND",
+    "INPUT_UNSAFE",
+    "JOB_NOT_FOUND",
+    "EVIDENCE_NOT_FOUND",
+    "REPORT_NOT_FOUND",
+    "RUN_NOT_FOUND",
+    "CASE_NOT_FOUND",
+    "SNAPSHOT_NOT_FOUND",
+    "EVALUATION_NOT_FOUND",
     "FINDING_NOT_FOUND",
 }
 _CONFLICT = {
@@ -53,9 +60,7 @@ def error_response(request: Request, status: int, code: str, message: str) -> JS
     request.state.http_request_id = correlation_id
     response = JSONResponse(
         status_code=status,
-        content={
-            "error": {"code": code, "message": message, "http_request_id": correlation_id}
-        },
+        content={"error": {"code": code, "message": message, "http_request_id": correlation_id}},
     )
     response.headers["X-Request-ID"] = correlation_id
     if status in {401, 403, 429} or request.url.path.startswith(("/v1", "/ui")):
@@ -75,7 +80,7 @@ def public_error(exc: VeridirError | StarletteHTTPException) -> tuple[int, str, 
         "PAGINATION_CURSOR_INVALID",
     }:
         status = 400 if exc.code == "INVALID_EVIDENCE_COORDINATES" else 422
-    elif exc.code in {"EVIDENCE_LIMIT_EXCEEDED", "WINDOW_TOO_LARGE"}:
+    elif exc.code in {"EVIDENCE_LIMIT_EXCEEDED", "WINDOW_TOO_LARGE", "REQUEST_TOO_LARGE"}:
         status = 413
     elif exc.code == "REPORT_INTEGRITY_ERROR":
         status = 409
@@ -86,7 +91,9 @@ def public_error(exc: VeridirError | StarletteHTTPException) -> tuple[int, str, 
     elif exc.code == "LOGIN_INVALID":
         status = 422
     elif exc.code in _CONFLICT or exc.code in {
-        "COMPARISON_CASE_MISMATCH", "AGENT_APPROVAL_REQUIRED", "AGENT_VERIFICATION_INVALID",
+        "COMPARISON_CASE_MISMATCH",
+        "AGENT_APPROVAL_REQUIRED",
+        "AGENT_VERIFICATION_INVALID",
         "AGENT_DECISION_INVALID",
     }:
         status = 409

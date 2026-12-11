@@ -14,6 +14,10 @@
     <nav aria-label="Workbench">
       <a href="/ui/cases"{% if request.url.path == '/ui/cases' %} aria-current="page"{% endif %}>Cases</a>
       <a href="/ui/operator"{% if request.url.path == '/ui/operator' %} aria-current="page"{% endif %}>Operator</a>
+      <a href="/ui/comparisons"{% if request.url.path.startswith('/ui/comparisons') %} aria-current="page"{% endif %}>Comparisons</a>
+      <a href="/ui/investigation"{% if request.url.path == '/ui/investigation' %} aria-current="page"{% endif %}>Investigation</a>
+      <a href="/ui/schedules"{% if request.url.path.startswith('/ui/schedules') %} aria-current="page"{% endif %}>Schedules</a>
+      <a href="/ui/benchmarks"{% if request.url.path == '/ui/benchmarks' %} aria-current="page"{% endif %}>Benchmarks</a>
     </nav>
     <p class="navigation-note">Local, read-only evidence snapshots. Verdicts remain separate from analyst reviews.</p>
     <form action="/logout" method="post" aria-label="End local session">

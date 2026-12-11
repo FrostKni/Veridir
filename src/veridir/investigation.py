@@ -49,14 +49,25 @@ def _scope_error() -> VeridirError:
 def _casefold_span(raw: str, text: str) -> tuple[int, int] | None:
     folded_raw = raw.casefold()
     folded_text = text.casefold()
-    if folded_raw.count(folded_text) != 1 or len(folded_text) != len(text):
-        return None
-    matches: list[tuple[int, int]] = []
-    for start in range(len(raw) - len(text) + 1):
-        candidate = raw[start : start + len(text)]
-        if candidate.casefold() == folded_text and len(candidate) == len(folded_text):
-            matches.append((start, start + len(candidate)))
-    return matches[0] if len(matches) == 1 else None
+    folded_index = folded_raw.find(folded_text)
+    while folded_index >= 0:
+        target_end = folded_index + len(folded_text)
+        position = 0
+        start = end = None
+        for index, character in enumerate(raw):
+            if position == folded_index:
+                start = index
+            if position == target_end:
+                end = index
+            if start is not None and end is not None:
+                break
+            position += len(character.casefold())
+        if start is not None and position == target_end:
+            end = len(raw)
+        if start is not None and end is not None and raw[start:end].casefold() == folded_text:
+            return start, end
+        folded_index = folded_raw.find(folded_text, folded_index + 1)
+    return None
 
 
 def _search_windows(

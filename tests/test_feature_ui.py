@@ -85,8 +85,11 @@ def test_comparison_create_detail_and_cross_case_error(tmp_path: Path) -> None:
         payload["label"] = "Different Mulder scope"
         response = client.post(
             "/ui/cases/register",
-            data={**payload, "csrf_token": csrf(client),
-                  "idempotency_key": "ui-registration-other-scope"},
+            data={
+                **payload,
+                "csrf_token": csrf(client),
+                "idempotency_key": "ui-registration-other-scope",
+            },
             follow_redirects=False,
         )
         other_snapshot = response.headers["location"].rsplit("/snapshots/", 1)[1]
@@ -121,8 +124,11 @@ def test_cross_case_message_directly(tmp_path: Path) -> None:
         payload["label"] = "Second scope for cross case"
         response = client.post(
             "/ui/cases/register",
-            data={**payload, "csrf_token": csrf(client),
-                  "idempotency_key": "ui-registration-second-case"},
+            data={
+                **payload,
+                "csrf_token": csrf(client),
+                "idempotency_key": "ui-registration-second-case",
+            },
             follow_redirects=False,
         )
         assert response.status_code == 303
@@ -133,8 +139,10 @@ def test_cross_case_message_directly(tmp_path: Path) -> None:
         mismatch = client.post(
             "/ui/comparisons",
             data={
-                "left_run_id": str(run), "right_run_id": str(other_run),
-                "csrf_token": token_value, "idempotency_key": key,
+                "left_run_id": str(run),
+                "right_run_id": str(other_run),
+                "csrf_token": token_value,
+                "idempotency_key": key,
             },
         )
         assert mismatch.status_code == 409
@@ -156,6 +164,13 @@ def test_investigation_query_paging_xss_and_no_provider(tmp_path: Path) -> None:
         assert "resolved: True" in response.text
         assert "Coverage: complete" in response.text
         assert "Required source IDs:" in response.text
+        selected = client.get(
+            "/ui/investigation", params={"snapshot": f"{case_id}\r\n{snapshot_id}"}
+        )
+        assert selected.status_code == 200
+        assert 'aria-labelledby="literal-heading"' in selected.text
+        assert f'value="{case_id}"' in selected.text
+        assert f'value="{snapshot_id}"' in selected.text
         search = client.get(
             "/ui/investigation",
             params={
@@ -175,7 +190,9 @@ def test_investigation_query_paging_xss_and_no_provider(tmp_path: Path) -> None:
         escaped = client.get(
             "/ui/investigation",
             params={
-                "case_id": str(case_id), "snapshot_id": snapshot_id, "query": injection,
+                "case_id": str(case_id),
+                "snapshot_id": snapshot_id,
+                "query": injection,
             },
         )
         assert escaped.status_code == 200
@@ -184,7 +201,9 @@ def test_investigation_query_paging_xss_and_no_provider(tmp_path: Path) -> None:
         invalid_scope = client.get(
             "/ui/investigation",
             params={
-                "case_id": str(case_id), "snapshot_id": snapshot_id, "query": "x",
+                "case_id": str(case_id),
+                "snapshot_id": snapshot_id,
+                "query": "x",
                 "source_ids": ["<script>"],
             },
         )
@@ -202,8 +221,11 @@ def test_schedule_composite_selection_and_disable(tmp_path: Path) -> None:
         payload["label"] = "Same bytes, distinct case"
         response = client.post(
             "/ui/cases/register",
-            data={**payload, "csrf_token": csrf(client),
-                  "idempotency_key": "ui-registration-shared"},
+            data={
+                **payload,
+                "csrf_token": csrf(client),
+                "idempotency_key": "ui-registration-shared",
+            },
             follow_redirects=False,
         )
         assert response.status_code == 303
@@ -265,7 +287,8 @@ def test_benchmark_real_corpus_persists_and_never_rewrites(tmp_path: Path) -> No
     root = Path(__file__).parent / "fixtures" / "benchmarks" / "tiny-v1"
     before = {
         path: hashlib.sha256(path.read_bytes()).hexdigest()
-        for path in root.rglob("*") if path.is_file()
+        for path in root.rglob("*")
+        if path.is_file()
     }
     with TestClient(app) as client:
         login(client, token)
@@ -289,8 +312,10 @@ def test_benchmark_real_corpus_persists_and_never_rewrites(tmp_path: Path) -> No
         replay = client.post(
             "/ui/benchmarks",
             data={
-                "spec_path": str(root / "spec.json"), "case_filter": "",
-                "csrf_token": token_value, "idempotency_key": key,
+                "spec_path": str(root / "spec.json"),
+                "case_filter": "",
+                "csrf_token": token_value,
+                "idempotency_key": key,
             },
         )
         assert replay.status_code == 200
@@ -298,5 +323,6 @@ def test_benchmark_real_corpus_persists_and_never_rewrites(tmp_path: Path) -> No
             assert connection.execute("SELECT count(*) FROM benchmarks").fetchone()[0] == 1
         assert {
             path: hashlib.sha256(path.read_bytes()).hexdigest()
-            for path in root.rglob("*") if path.is_file()
+            for path in root.rglob("*")
+            if path.is_file()
         } == before

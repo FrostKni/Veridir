@@ -1,6 +1,8 @@
 # ruff: noqa: F401, F811
+import asyncio
 from concurrent.futures import ThreadPoolExecutor
 
+import httpx
 from fastapi.testclient import TestClient
 
 from tests.test_auth import token_and_app as auth_fixture
@@ -19,6 +21,17 @@ def test_html_form_logout_and_json_issued_csrf_remain_valid(auth_fixture) -> Non
         csrf = client.post("/login", data={"token": token}).json()["csrf_token"]
         assert client.get("/ui/cases").status_code == 200
         assert client.post("/logout", headers={"X-CSRF-Token": csrf}).status_code == 204
+        assert client.get("/ui/cases").status_code == 401
+        csrf = client.post("/login", data={"token": token}).json()["csrf_token"]
+        assert client.get("/ui/cases").status_code == 200
+        logout = client.post(
+            "/logout",
+            data={"csrf_token": csrf},
+            headers={"Accept": "text/html"},
+            follow_redirects=False,
+        )
+        assert logout.status_code == 303 and logout.headers["location"] == "/login"
+        assert client.get("/ui/cases").status_code == 401
 
 
 def test_concurrent_fresh_html_csrf_render_is_single_token(auth_fixture) -> None:
@@ -56,6 +69,30 @@ def test_json_login_rejected_html_accept_value_keeps_json(auth_fixture) -> None:
         )
         assert response.status_code == 200
         assert response.headers["content-type"].startswith("application/json")
+
+
+def test_streamed_oversize_forms_rejected_before_auth_and_mutation_effects(auth_fixture) -> None:
+    token, app = auth_fixture
+
+    async def exercise():
+        async def chunks():
+            yield b"x=1"
+            for _ in range(70):
+                yield b"x" * 1024
+
+        with TestClient(app) as client:
+            transport = httpx.ASGITransport(client.app, raise_app_exceptions=False)
+            async with httpx.AsyncClient(
+                transport=transport, base_url="http://testserver"
+            ) as browser:
+                response = await browser.post(
+                    "/logout",
+                    content=chunks(),
+                    headers={"Content-Type": "application/x-www-form-urlencoded"},
+                )
+                assert response.status_code == 413, response.text
+
+    asyncio.run(exercise())
 
 
 def test_cite_second_occurrence_by_typed_coordinates() -> None:

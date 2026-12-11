@@ -11,7 +11,7 @@ from uuid import uuid4
 from fastapi import APIRouter, Depends, Header, Request, status
 from pydantic import Field, field_validator
 
-from veridir.benchmark import run_benchmark
+from veridir.benchmark import _read_spec, run_benchmark
 from veridir.canonical import canonical_bytes
 from veridir.clock import format_timestamp
 from veridir.models import StrictModel
@@ -55,6 +55,12 @@ async def create_benchmark(
             replay = idempotent_response(workspace, "benchmark.run", key, payload)
             if replay is not None:
                 return replay
+            if body.case_filter is not None:
+                spec = _read_spec(Path(body.spec_path))
+                if body.case_filter not in {case.id for case in spec.cases}:
+                    from veridir.errors import VeridirError
+
+                    raise VeridirError("BENCHMARK_SCHEMA_ERROR", "Benchmark case does not exist")
             identifier = uuid4()
             directory = workspace.root / "benchmarks" / str(identifier)
             directory.mkdir(mode=0o700)

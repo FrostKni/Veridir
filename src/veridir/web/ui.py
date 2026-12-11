@@ -10,6 +10,7 @@ from uuid import UUID
 from fastapi import APIRouter, Request
 from fastapi.responses import HTMLResponse, RedirectResponse, Response
 from starlette.datastructures import FormData
+from starlette.formparsers import FormParser, MultiPartParser
 from starlette.templating import Jinja2Templates
 
 from veridir.analysis import read_evaluation, read_evaluations, read_report
@@ -84,9 +85,19 @@ def _message(code: str) -> str:
 
 
 async def prepare_auth_form(request: Request) -> None:
-    """Parse once so the shared CSRF helper can use the hidden form value."""
+    """Parse once so shared CSRF can use the form without losing its bound."""
     if request.url.path == "/logout":
-        request.state.prepared_form = await request.form()
+        request.state.prepared_form = await _form(request)
+
+
+async def _bounded_form_stream(request: Request) -> Any:
+    """Bound both framed and chunked request bodies before parser allocation."""
+    total = 0
+    async for chunk in request.stream():
+        total += len(chunk)
+        if total > 65536:
+            raise VeridirError("REQUEST_TOO_LARGE", "Form exceeds the local input bound")
+        yield chunk
 
 
 async def _form(request: Request) -> FormData:
@@ -96,7 +107,15 @@ async def _form(request: Request) -> FormData:
     length = request.headers.get("Content-Length")
     if length is not None and (not length.isdigit() or int(length) > 65536):
         raise VeridirError("REQUEST_TOO_LARGE", "Form exceeds the local input bound")
-    return await request.form()
+    # Parser receives the one bounded stream; no headers permit a larger body.
+    content_type = request.headers.get("Content-Type", "").partition(";")[0].strip().lower()
+    if content_type == "multipart/form-data":
+        return await MultiPartParser(
+            request.headers,
+            _bounded_form_stream(request),
+            max_part_size=65536,
+        ).parse()
+    return await FormParser(request.headers, _bounded_form_stream(request)).parse()
 
 
 async def _mutation(request: Request, form: FormData) -> None:

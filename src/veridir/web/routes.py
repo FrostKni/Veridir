@@ -2,7 +2,7 @@ from datetime import UTC, timedelta
 from urllib.parse import parse_qs, unquote_to_bytes
 
 from fastapi import APIRouter, Request
-from fastapi.responses import Response
+from fastapi.responses import RedirectResponse, Response
 
 from veridir.auth import IDLE_SECONDS, SESSION_COOKIE, client_address
 from veridir.errors import VeridirError
@@ -106,7 +106,11 @@ async def login(request: Request) -> Response:
 def logout(request: Request) -> Response:
     require_csrf(request)
     request.app.state.auth.revoke_session(request.cookies[SESSION_COOKIE])
-    response = Response(status_code=204)
+    response = (
+        RedirectResponse("/login", status_code=303)
+        if wants_html_login(request)
+        else Response(status_code=204)
+    )
     response.delete_cookie(SESSION_COOKIE, path="/", httponly=True, samesite="strict")
     response.headers["Cache-Control"] = "no-store"
     return response

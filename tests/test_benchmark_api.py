@@ -33,3 +33,20 @@ def test_benchmark_post_is_authenticated_and_idempotent(tmp_path: Path) -> None:
             headers=headers,
         )
         assert conflict.status_code == 409
+        invalid = client.post(
+            "/v1/benchmarks",
+            json={"spec_path": str(spec), "case_filter": "not-a-case"},
+            headers={"Authorization": f"Bearer {token}", "Idempotency-Key": "invalid-filter-key"},
+        )
+        assert invalid.status_code == 422, invalid.text
+        assert invalid.json()["error"]["code"] == "BENCHMARK_SCHEMA_ERROR"
+        assert len(list((app.state.workspace.root / "benchmarks").iterdir())) == 1
+        with app.state.workspace.store.connect() as connection:
+            assert connection.execute("SELECT count(*) FROM benchmarks").fetchone()[0] == 1
+        rejected = client.post(
+            "/v1/benchmarks",
+            json={"spec_path": str(spec), "case_filter": "not-a-case"},
+            headers={"Authorization": f"Bearer {token}", "Idempotency-Key": "invalid-filter-key"},
+        )
+        assert rejected.status_code == 422
+        assert len(list((app.state.workspace.root / "benchmarks").iterdir())) == 1

@@ -5,6 +5,6 @@
   "archive_sha256": "5b86f813d96904f2d925fed5715877c75fc1cc140f89565fb42145e7801b2305",
   "runtime_sha256": "7dbfabdfc6062936d79c873ddbb5f811a1219fca3928bd8cc9dd81f1e65f4720",
   "license_sha256": "af175b9d96ee93c21a036152e1b905b0b95304d4ae8c2c921c7609100ba8df7e",
-  "license": "MIT",
+  "license": "MPL-2.0",
   "scope": "development-only browser accessibility verification; not served by application routes"
 }
