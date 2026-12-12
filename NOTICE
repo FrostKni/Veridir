@@ -1,0 +1,37 @@
+VERIDIR
+
+Copyright (c) 2026 FrostKni.
+
+Original VERIDIR source code, tests, fixtures, and original project
+documentation are licensed under the MIT License in LICENSE. This grant does
+not replace the terms of third-party components, and it grants no rights in
+operator-supplied evidence, case databases, configuration, credentials, or
+other data processed by VERIDIR.
+
+Vendored application dependency
+--------------------------------
+The unmodified HTMX script at src/veridir/web/static/vendor/htmx.min.js is
+third-party software distributed under the Zero-Clause BSD license (0BSD).
+Its complete upstream license is preserved at
+src/veridir/web/static/vendor/LICENSE-htmx. It is an application-served asset.
+See docs/license-inventory.md for the locally verified file hashes.
+
+Test-only vendored dependency
+-----------------------------
+axe-core 4.11.1 at tests/browser/vendor/axe.min.js is third-party software
+distributed under the Mozilla Public License 2.0 (MPL-2.0), not the MIT
+license. Its original copyright header is retained in that file. The complete
+license is preserved at tests/browser/vendor/LICENSE-axe, and registry hashes
+are recorded in tests/browser/axe-provenance.json.
+
+This copy is used only for development-time browser accessibility checks. It
+is not imported by the Python application, mounted by application routes, or
+included in the VERIDIR wheel. Retain its license and source-form notice when
+redistributing it; test-only use does not make it original project content.
+
+Python package dependencies
+---------------------------
+Dependencies declared in pyproject.toml and resolved in uv.lock retain their
+own licenses. The MIT label in project metadata covers VERIDIR itself, not
+its dependencies. Consult each installed distribution for its license files
+and attribution requirements.

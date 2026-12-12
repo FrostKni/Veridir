@@ -7,6 +7,12 @@ name = "veridir"
 version = "0.1.0"
 description = "Offline verification of claims against stored Mulder evidence slices"
 readme = "README.md"
+license = "MIT"
+license-files = [
+    "LICENSE",
+    "NOTICE",
+    "src/veridir/web/static/vendor/LICENSE-htmx",
+]
 requires-python = ">=3.12,<3.15"
 dependencies = [
     "pydantic>=2.12,<3",
