@@ -211,7 +211,6 @@ def create_app(settings: Settings) -> FastAPI:
             connection.execute("SELECT 1").fetchone()
         return Readiness(ready=True, schema_version=SCHEMA_VERSION)
 
-
     app.include_router(mutation_router)
     app.include_router(read_router)
     app.include_router(comparison_router)
