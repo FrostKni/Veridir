@@ -45,7 +45,8 @@ uv run pytest -q tests/test_browser_regressions.py
 Those are subsets for local iteration, not a substitute for the complete suite
 on an integrated commit. Copyright/license checks are included in
 `test_browser_assets.py`; preserve both runtime HTMX and test-only axe files
-exactly, including their original license notices and hash provenance.
+exactly, including their original license notices, matching `vendor/axe.js`,
+`vendor/LICENSE-3RD-PARTY.txt` and hash provenance.
 
 For real Chromium testing, install its browser runtime only when needed in an
 approved environment:

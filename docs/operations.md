@@ -55,7 +55,7 @@ by the current OS user and no links or remote mounts break the intended trust.
 
 Keep this terminal open. It runs one Uvicorn worker and one application
 background worker; `reload`, forwarded proxy headers, and access logging are
-disabled. Only numeric loopback addresses `127.0.0.1` and `::1` are accepted.
+disabled. Only numeric loopback addresses, such as `127.0.0.1` and `::1`, are accepted.
 The browser URL is `http://127.0.0.1:8000/ui/cases`.
 There is no TLS listener. Do not publish, reverse-proxy, tunnel, port-forward,
 or bind this service to a non-loopback interface. The listener host constraint

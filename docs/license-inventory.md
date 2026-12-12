@@ -12,7 +12,7 @@ when dependencies or vendors change.
 | Original Veridir code, original tests/fixtures/docs | MIT, copyright **2026 FrostKni**, following owner selection on Atlas item 54 (event e378) | [`LICENSE`](../LICENSE), [`NOTICE`](../NOTICE), `project.license="MIT"` in [`pyproject.toml`](../pyproject.toml). Existing commit identities are generic development placeholders; they do not supply a different copyright owner. |
 | Operator inputs/generated workspaces | No project license grant inferred | Evidence, real case data, reports, control database, root config, credentials and keys retain their owners' rights and confidentiality. Not MIT merely by being read/copied. |
 | **HTMX 2.0.8** `src/veridir/web/static/vendor/htmx.min.js` | **0BSD** (Zero-Clause BSD); upstream author retains copyright. Runtime-served vendor asset, not MIT original content | Complete [`LICENSE-htmx`](../src/veridir/web/static/vendor/LICENSE-htmx). SHA-256 script **`22283ef68cb7545914f0a88a1bdedc7256a703d1d580c1d255217d0a50d31313`**; license **`d3d2456f76414f2456104660ebd65aff1c04cd7966b942bdabd63f3cdb316a38`**. Both match the upstream `bigskysoftware/htmx` `v2.0.8` assets, fetched 2026-12-12. Upstream source: `https://raw.githubusercontent.com/bigskysoftware/htmx/v2.0.8/dist/htmx.min.js`. |
-| **axe-core 4.11.1** `tests/browser/vendor/axe.min.js` | **MPL-2.0**, copyright retained in original header. Test-only browser audit runtime, **not MIT** | Complete [`LICENSE-axe`](../tests/browser/vendor/LICENSE-axe), registry provenance [`axe-provenance.json`](../tests/browser/axe-provenance.json). Runtime SHA-256 **`7dbfabdfc6062936d79c873ddbb5f811a1219fca3928bd8cc9dd81f1e65f4720`**; license **`af175b9d96ee93c21a036152e1b905b0b95304d4ae8c2c921c7609100ba8df7e`**. Upstream license fetched from `https://raw.githubusercontent.com/dequelabs/axe-core/v4.11.1/LICENSE` on 2026-12-12 had the same hash as recorded here. |
+| **axe-core 4.11.1** `tests/browser/vendor/axe.min.js` | **MPL-2.0**, copyright retained in original header. Test-only browser audit runtime, **not MIT** | Complete [`LICENSE-axe`](../tests/browser/vendor/LICENSE-axe), upstream [`LICENSE-3RD-PARTY.txt`](../tests/browser/vendor/LICENSE-3RD-PARTY.txt), matching [`axe.js`](../tests/browser/vendor/axe.js), registry provenance [`axe-provenance.json`](../tests/browser/axe-provenance.json). Runtime SHA-256 **`7dbfabdfc6062936d79c873ddbb5f811a1219fca3928bd8cc9dd81f1e65f4720`**; license **`af175b9d96ee93c21a036152e1b905b0b95304d4ae8c2c921c7609100ba8df7e`**. Source-form SHA-256 **`7c9cc97f5d0c1680368b1bf21e1f9f1af3ee56ae895e6f887613157da2809d86`** (1,259,647 bytes); third-party notice **`4f8563870d0fca38bbc3e00b6f670cb7fa9f380ba9f26a7f7d1184a6b18b1653`**. Registry tgz `https://registry.npmjs.org/axe-core/-/axe-core-4.11.1.tgz` SHA-256 **`5b86f813d96904f2d925fed5715877c75fc1cc140f89565fb42145e7801b2305`** (595,025 bytes) contained all four files with matching bytes. Upstream license fetched from `https://raw.githubusercontent.com/dequelabs/axe-core/v4.11.1/LICENSE` on 2026-12-12 had the same hash as recorded here. |
 | Python runtime/dev transitive packages | Each retains its own licenses, copyright and notices | [`pyproject.toml`](../pyproject.toml) sets direct constraints; [`uv.lock`](../uv.lock) pins resolved artifacts/artifact hashes. `uv.lock` has no global package license field; installed-distribution metadata alone is not a complete compliance inventory. |
 
 The MIT `project.license` applies to **Veridir**, not an aggregation claim
@@ -72,7 +72,11 @@ The uncommitted initial offline build with current license metadata produced:
 - wheel included `veridir/web/static/vendor/htmx.min.js` and excluded
   `tests/browser/vendor/axe.min.js`;
 - sdist included LICENSE, NOTICE, both vendored license files and the test-only
-  axe asset. The current Hatchling sdist selection includes `src`, `tests`,
+  axe runtime asset at that inspection. The correction retains its exact matching
+  upstream `axe.js` and third-party notice as well; `tests/browser/vendor/`
+  therefore also supplies direct source-form access and bundled-component
+  notices with no intended grant of relicensing. No product code is changed.
+  The current Hatchling sdist selection includes `src`, `tests`,
   README, pyproject and uv.lock; new `docs/` and root policy documents are not
   automatically included. GitHub/source-repository access is therefore the
   authoritative distribution path for this Markdown pack unless packaging is
@@ -155,13 +159,15 @@ contains public package identifiers, not operator evidence/credentials.
 ```sh
 sha256sum src/veridir/web/static/vendor/htmx.min.js \
   src/veridir/web/static/vendor/LICENSE-htmx \
-  tests/browser/vendor/axe.min.js tests/browser/vendor/LICENSE-axe \
+  tests/browser/vendor/axe.js tests/browser/vendor/axe.min.js \
+  tests/browser/vendor/LICENSE-axe tests/browser/vendor/LICENSE-3RD-PARTY.txt \
   tests/browser/axe-provenance.json
 uv run pytest -q tests/test_browser_assets.py
 ```
 
 `test_browser_assets.py` parses provenance and validates axe version, runtime
-hash and license hash; these are local/regression assertions. HTMX upstream
-comparison used the explicit public upstream URL above. Do not refresh either
+hash, matching unminified source-form hash, license hash and the independent
+bytes/hash of `LICENSE-3RD-PARTY.txt`; these are local/regression assertions.
+HTMX upstream comparison used the explicit public upstream URL above. Do not refresh either
 script to acquire a fix without an explicitly reviewed version and license
 change; unknown external code never becomes original MIT project content.

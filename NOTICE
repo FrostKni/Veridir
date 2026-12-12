@@ -21,13 +21,28 @@ Test-only vendored dependency
 axe-core 4.11.1 at tests/browser/vendor/axe.min.js is third-party software
 distributed under the Mozilla Public License 2.0 (MPL-2.0), not the MIT
 license. Its original copyright header is retained in that file. The complete
-license is preserved at tests/browser/vendor/LICENSE-axe, and registry hashes
-are recorded in tests/browser/axe-provenance.json.
+license is preserved at tests/browser/vendor/LICENSE-axe. The package's
+upstream third-party notices are preserved separately at
+tests/browser/vendor/LICENSE-3RD-PARTY.txt; retain that file together with the
+MPL license. Removal of third-party notice text grants no replacement license.
+Registry and exact byte hashes are recorded in
+tests/browser/axe-provenance.json.
 
-This copy is used only for development-time browser accessibility checks. It
-is not imported by the Python application, mounted by application routes, or
-included in the VERIDIR wheel. Retain its license and source-form notice when
-redistributing it; test-only use does not make it original project content.
+The corresponding unmodified package source-form file is
+tests/browser/vendor/axe.js. Recipients receiving axe.min.js can obtain its
+matching source form in that adjacent file, at the verified package
+https://registry.npmjs.org/axe-core/-/axe-core-4.11.1.tgz, or from the upstream
+repository described by that package at https://github.com/dequelabs/axe-core
+under the v4.11.1 tag. The source-form copy is supplied with this distribution;
+a network fetch is not required to access it. The committed source, runtime,
+license and third-party notice must remain the corresponding files from that
+one verified package, not a reconstructed or later upstream revision.
+
+These files are used only for development-time browser accessibility checks.
+They are not imported by the Python application, mounted by application routes,
+or included in the VERIDIR wheel. Retain the license, third-party notice and
+source-form directions when redistributing the source distribution; test-only
+use does not make them original VERIDIR project content.
 
 Python package dependencies
 ---------------------------
