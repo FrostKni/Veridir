@@ -607,20 +607,24 @@ class Workspace:
         expected: tuple[str, tuple[int, int, int, int, int]],
     ) -> None:
         before_hash, before_identity = expected
-        sidecars = {suffix: Path(str(source) + suffix).exists() for suffix in ("-wal", "-shm")}
-        if any(sidecars.values()):
-            raise VeridirError(
-                "SNAPSHOT_CAPTURE_UNAVAILABLE",
-                "Finalize SQLite and remove managed WAL/SHM before registration",
-            )
+        wal = Path(str(source) + "-wal")
+        if wal.is_file() and wal.stat(follow_symlinks=False).st_size == 0:
+            raise VeridirError("SNAPSHOT_CAPTURE_UNAVAILABLE", "SQLite WAL is empty")
+        original_wal = wal.read_bytes() if wal.is_file() else None
+        if original_wal is not None and (
+            len(original_wal) < 32
+            or original_wal[:4] not in {b"\x37\x7f\x06\x82", b"\x37\x7f\x06\x83"}
+        ):
+            raise VeridirError("SNAPSHOT_CAPTURE_UNAVAILABLE", "SQLite WAL is invalid")
         try:
             if os.pread(pinned, 16, 0) != b"SQLite format 3\x00":
                 raise VeridirError(
                     "INPUT_KIND_UNSUPPORTED",
                     "Capture volatile evidence into a Mulder database before registration",
                 )
-            uri = Path(f"/proc/self/fd/{pinned}").as_uri() + "?mode=ro"
-            original = sqlite3.connect(uri, uri=True, timeout=5)
+            # mode=ro preserves source; direct path lets SQLite resolve its WAL.
+            # The pinned identity and original bytes are checked below, never immutable=1.
+            original = sqlite3.connect(source.as_uri() + "?mode=ro", uri=True, timeout=5)
             original.execute("PRAGMA query_only=ON")
             try:
                 backup = sqlite3.connect(destination)
@@ -646,12 +650,10 @@ class Workspace:
         except sqlite3.Error as exc:
             raise VeridirError("SNAPSHOT_CAPTURE_UNAVAILABLE", "Database capture failed") from exc
         after_hash, after_identity = _fingerprint_fd(pinned)
-        if any(Path(str(source) + suffix).exists() for suffix in ("-wal", "-shm")):
-            raise VeridirError(
-                "SNAPSHOT_CAPTURE_UNAVAILABLE", "Database capture created SQLite sidecars"
-            )
         if before_hash != after_hash or before_identity != after_identity:
             raise VeridirError("INPUT_CHANGED", "Database capture changed its source")
+        if original_wal is not None and (not wal.is_file() or wal.read_bytes() != original_wal):
+            raise VeridirError("INPUT_CHANGED", "Database WAL changed during capture")
         info = destination.stat(follow_symlinks=False)
         if (
             not stat.S_ISREG(info.st_mode)
@@ -1233,7 +1235,9 @@ class Workspace:
                 and expected_worker_id != job.worker_id
             ):
                 return self._interrupt_row(connection, job, "JOB_OWNERSHIP_LOST")
-            if job.kind != "verify" or job.state not in {"publishing", "running"}:
+            if job.kind != "verify":
+                return job
+            if job.state not in {"publishing", "running"}:
                 return job
             try:
                 if digest(job.input_json) != job.input_digest:

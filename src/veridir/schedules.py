@@ -233,7 +233,7 @@ def run_scheduler_once(queue: JobQueue, *, now: datetime) -> Job | None:
             )
             connection.execute(
                 "UPDATE runs SET state='failed',snapshot_current=0,stale_reason=?,updated_at=? "
-                "WHERE id=?",
+                "WHERE id=? AND state='queued'",
                 ("snapshot_input_changed", stamp, str(job.resource_id)),
             )
         connection.execute(

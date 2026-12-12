@@ -22,7 +22,7 @@ from veridir.reviews import ReviewService, validate_key
 from veridir.web.errors import public_error
 from veridir.web.mutation_routes import CaseRequest, ReviewRequest
 from veridir.web.read_routes import _case_record, _snapshot_ref, _snapshot_row
-from veridir.web.routes import _form_token
+from veridir.web.routes import _form_token, assert_login_origin
 from veridir.workspace import SnapshotRef, Workspace
 
 router = APIRouter()
@@ -153,13 +153,8 @@ def login_page(request: Request) -> HTMLResponse:
 
 
 async def login_submit(request: Request) -> Response:
-    origin = request.headers.get("Origin")
-    settings = request.app.state.settings
-    host = f"[{settings.host}]" if ":" in settings.host else settings.host
-    allowed_origin = f"http://{host}:{settings.port}"
     try:
-        if origin is not None and origin.rstrip("/") != allowed_origin:
-            raise VeridirError("CSRF_INVALID", "Login origin is not allowed")
+        assert_login_origin(request)
         content_type = request.headers.get("Content-Type", "").partition(";")[0].strip().lower()
         if content_type != "application/x-www-form-urlencoded":
             raise VeridirError("LOGIN_INVALID", "Login request is invalid")

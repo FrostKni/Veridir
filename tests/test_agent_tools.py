@@ -336,6 +336,55 @@ def test_decision_and_idempotency_are_one_atomic_operation(tmp_path: Path) -> No
         )
 
 
+def test_stale_snapshot_does_not_reopen_recovered_candidate_report(tmp_path: Path) -> None:
+    store, ref, settings = workspace(tmp_path)
+    service = AgentProposalService(store, settings)
+    preview = service.preview(ref, query=LiteralQuery(text=QUOTE), key="preview-stale-01")
+    draft = ProposalDraft.model_validate(
+        {
+            "kind": "hypothesis",
+            "summary": "literal",
+            "citations": [locator()],
+            "candidate_claim": {
+                "finding_id": "f1",
+                "text": "literal",
+                "subject": {"kind": "process", "id": "spinlock.exe", "host_scope": "host-1"},
+                "predicate": "observed",
+                "expected_observation": QUOTE,
+                "evidence_refs": [locator()],
+            },
+        }
+    )
+    proposal_id = service.save_validated(
+        preview.preview_id,
+        [draft],
+        requested_model="proposal-model",
+        returned_model="proposal-model",
+    )[0]
+    service.decide(proposal_id, "approved", actor="local", key="decision-stale-01")
+    queued = service.verify(proposal_id, key="verify-stale-0001")
+    JobQueue(store).run_worker_once()
+    with store.store.transaction() as connection:
+        connection.execute(
+            "UPDATE proposals SET state='approved',associated_run_id=NULL,evaluation_id=NULL "
+            "WHERE id=?",
+            (str(proposal_id),),
+        )
+    assert service.get(proposal_id).state == "approved"
+    audit = store.root / "snapshots" / str(ref.case_id) / ref.snapshot_id[7:] / "audit.jsonl"
+    audit.write_bytes(b"changed after recovered report adoption")
+    with store.store.transaction() as connection:
+        connection.execute(
+            "UPDATE runs SET snapshot_current=0,stale_reason=? WHERE id=?",
+            ("vault_changed_after_publication", str(queued.resource_id)),
+        )
+    queue = JobQueue(store)
+    queue.agent_service = service
+    recovered = queue.recover()
+    assert [job.state for job in recovered] == ["degraded"]
+    assert service.get(proposal_id).state == "grounded"
+
+
 def test_candidate_commit_crash_is_settled_during_recovery(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

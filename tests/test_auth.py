@@ -102,6 +102,16 @@ def test_login_cookie_csrf_logout_and_strict_ui_boundary(
             headers={"Host": "attacker.invalid", "Origin": "http://attacker.invalid"},
         )
         assert hostile_authority.status_code == 403
+        spoofed_opaque = client.post(
+            "/login",
+            data={"token": token},
+            headers={
+                "Host": "attacker.invalid",
+                "Origin": "null",
+                "Sec-Fetch-Site": "same-origin",
+            },
+        )
+        assert spoofed_opaque.status_code == 403
         same_origin = client.post(
             "/login",
             data={"token": token},

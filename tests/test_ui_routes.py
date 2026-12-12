@@ -208,6 +208,32 @@ def test_login_and_csrf_errors_are_html(tmp_path: Path) -> None:
         assert denied.headers["content-type"].startswith("text/html")
 
 
+def test_opaque_origin_same_origin_form_login_is_accepted(tmp_path: Path) -> None:
+    token, app, _, _ = make_app(tmp_path)
+    with TestClient(app, client=("127.0.0.1", 50000)) as client:
+        accepted = client.post(
+            "/login",
+            data={"token": token},
+            headers={
+                "Accept": "text/html",
+                "Origin": "null",
+                "Sec-Fetch-Site": "same-origin",
+                "Sec-Fetch-Mode": "navigate",
+                "Host": f"{app.state.settings.host}:{app.state.settings.port}",
+            },
+            follow_redirects=False,
+        )
+        assert accepted.status_code == 303
+        for origin in ("https://example.test", "null"):
+            hostile = client.post(
+                "/login",
+                data={"token": token},
+                headers={"Accept": "text/html", "Origin": origin},
+                follow_redirects=False,
+            )
+            assert hostile.status_code == 403
+
+
 def test_exact_case_parts_uses_only_typed_coordinates() -> None:
     from veridir.case_access import EvidenceWindow
     from veridir.models import EvidenceRef, WindowRecord
@@ -242,6 +268,15 @@ def test_exact_case_parts_uses_only_typed_coordinates() -> None:
         "quote": "a",
         "after": "a",
     }
+
+
+def test_skip_link_target_is_keyboard_focusable(tmp_path: Path) -> None:
+    token, app, _, _ = make_app(tmp_path)
+    with TestClient(app) as client:
+        login(client, token)
+        assert '<main id="content" class="findings-column" tabindex="-1">' in client.get(
+            "/ui/cases"
+        ).text
 
 
 def test_invalid_evidence_locator_explains_unavailability(tmp_path: Path) -> None:

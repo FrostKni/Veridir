@@ -26,7 +26,7 @@
       <button class="logout-button" type="submit">Log out</button>
     </form>
   </aside>
-  <main id="content" class="findings-column">
+  <main id="content" class="findings-column" tabindex="-1">
     {% if error %}<section class="message error-message" role="alert"><h2>{{ error_heading or 'Request needs attention' }}</h2><p>{{ error }}</p>{% if recovery %}<p>{{ recovery }}</p>{% endif %}<p><a href="{{ request.url.path }}">Reload this page</a> or <a href="/ui/cases">return to Cases</a>.</p></section>{% endif %}
     {% block content %}{% endblock %}
   </main>

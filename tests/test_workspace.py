@@ -122,7 +122,7 @@ def _register(
     return workspace, ref, path
 
 
-def test_live_wal_capture_succeeds_or_fails_without_source_mutation(tmp_path: Path) -> None:
+def test_live_wal_capture_preserves_committed_records_and_source_bytes(tmp_path: Path) -> None:
     paths = build_tiny_case(tmp_path / "source")
     _without_source_digests(paths["manifest"])
     writer = sqlite3.connect(paths["case"])
@@ -132,24 +132,16 @@ def test_live_wal_capture_succeeds_or_fails_without_source_mutation(tmp_path: Pa
     writer.execute("INSERT INTO windows VALUES (4,1,4,4,NULL,'only-wal')")
     writer.commit()
     original = {path: path.read_bytes() for path in paths.values()}
-    sidecars = {
-        suffix: Path(str(paths["case"]) + suffix).read_bytes() for suffix in ("-wal", "-shm")
-    }
+    wal = Path(str(paths["case"]) + "-wal").read_bytes()
     workspace = Workspace(tmp_path / "home", operator_root=tmp_path)
-    try:
-        result = workspace.register_case(
-            "live", paths["case"], paths["audit"], paths["claims"], paths["manifest"]
-        )
-    except VeridirError as error:
-        assert error.code in {"SNAPSHOT_CAPTURE_UNAVAILABLE", "INPUT_CHANGED"}
-        assert list((workspace.root / "tmp").iterdir()) == []
-    else:
-        with workspace.open_snapshot(SnapshotRef(**result.model_dump())) as context:
-            assert context.bundle.window(4, 1).raw_text == "only-wal"
+    result = workspace.register_case(
+        "live", paths["case"], paths["audit"], paths["claims"], paths["manifest"]
+    )
+    with workspace.open_snapshot(SnapshotRef(**result.model_dump())) as context:
+        assert context.bundle.window(4, 1).raw_text == "only-wal"
     assert {path: path.read_bytes() for path in paths.values()} == original
-    assert {
-        suffix: Path(str(paths["case"]) + suffix).read_bytes() for suffix in sidecars
-    } == sidecars
+    assert Path(str(paths["case"]) + "-wal").read_bytes() == wal
+    # SQLite can update transient SHM cache while all evidential bytes stay stable.
     writer.close()
 
 

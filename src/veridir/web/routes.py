@@ -47,6 +47,23 @@ async def _form_token(request: Request) -> str:
     return token[0]
 
 
+def assert_login_origin(request: Request) -> None:
+    origin = request.headers.get("Origin")
+    settings = request.app.state.settings
+    host = f"[{settings.host}]" if ":" in settings.host else settings.host
+    allowed_origin = f"http://{host}:{settings.port}"
+    same_origin_metadata = (
+        origin == "null"
+        and request.headers.get("Sec-Fetch-Site") == "same-origin"
+        and request.headers.get("Sec-Fetch-Mode") == "navigate"
+        and request.headers.get("Host") == host + f":{settings.port}"
+        and request.client is not None
+        and request.client.host in {"127.0.0.1", "::1"}
+    )
+    if origin is not None and origin.rstrip("/") != allowed_origin and not same_origin_metadata:
+        raise VeridirError("CSRF_INVALID", "Login origin is not allowed")
+
+
 def wants_html_login(request: Request) -> bool:
     for item in request.headers.get("Accept", "").split(","):
         kind, *parameters = item.split(";")
@@ -68,12 +85,7 @@ async def login(request: Request) -> Response:
         from veridir.web.ui import login_submit
 
         return await login_submit(request)
-    origin = request.headers.get("Origin")
-    settings = request.app.state.settings
-    host = f"[{settings.host}]" if ":" in settings.host else settings.host
-    base = f"http://{host}:{settings.port}"
-    if origin is not None and origin.rstrip("/") != base:
-        raise VeridirError("CSRF_INVALID", "Login origin is not allowed")
+    assert_login_origin(request)
     content_type = request.headers.get("Content-Type", "").partition(";")[0].strip().lower()
     if content_type != "application/x-www-form-urlencoded":
         raise VeridirError("LOGIN_INVALID", "Login request is invalid")
@@ -92,7 +104,8 @@ async def login(request: Request) -> Response:
         SESSION_COOKIE,
         raw_token,
         max_age=IDLE_SECONDS,
-        expires=settings.clock().astimezone(UTC) + timedelta(seconds=IDLE_SECONDS),
+        expires=request.app.state.settings.clock().astimezone(UTC)
+        + timedelta(seconds=IDLE_SECONDS),
         path="/",
         secure=False,
         httponly=True,

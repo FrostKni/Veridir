@@ -654,19 +654,30 @@ class AgentProposalService:
         *,
         connection: sqlite3.Connection | None = None,
     ) -> None:
-        from veridir.analysis import read_evaluations, read_report
         from veridir.jobs import _row_job
+        from veridir.models import ClaimEvaluation
         from veridir.strict_json import loads_value
         from veridir.workspace import settle_candidate_report
 
-        stored = read_report(self.workspace, run_id)
-        matching = [
-            item
-            for item in read_evaluations(self.workspace, run_id, stored)
-            if item.kind == "claim"
-        ]
-        if len(matching) != 1:
+        # Recovery validates archived provenance, not current snapshot bytes. Historical
+        # reports explicitly remain readable after vault changes; do not rerun candidate claims.
+        with self.workspace.store.connect() as connection:
+            row = connection.execute(
+                "SELECT * FROM jobs WHERE resource_id=?", (str(run_id),)
+            ).fetchone()
+        if row is None:
+            raise VeridirError("REPORT_IDENTITY_CONFLICT", "Candidate job is not unique")
+        historical_job = _row_job(row)
+        raw = self.workspace._read(
+            self.workspace.root / "runs" / str(run_id) / "report.json", limit=256 * 1024 * 1024
+        )
+        report = loads_value(raw.decode())
+        if historical_job.state not in {"complete", "degraded"}:
+            raise VeridirError("REPORT_IDENTITY_CONFLICT", "Candidate report is not complete")
+        self.workspace._check_provenance(historical_job.input_json, report)
+        if not isinstance(report.get("claims"), list) or len(report["claims"]) != 1:
             raise VeridirError("REPORT_IDENTITY_CONFLICT", "Candidate evaluation is not unique")
+        evaluation = ClaimEvaluation.model_validate(report["claims"][0]).model_dump(mode="json")
         transaction = (
             nullcontext(connection)
             if connection is not None
@@ -684,10 +695,9 @@ class AgentProposalService:
                 job is None
                 or str(proposal_id) != job.input_json.get("candidate_id")
                 or job.state not in {"complete", "degraded"}
-                or job.state != stored.run.state
+                or job.state != report["run_status"]
             ):
                 raise VeridirError("REPORT_IDENTITY_CONFLICT", "Candidate job identity differs")
-            self.workspace._check_provenance(job.input_json, loads_value(stored.raw.decode()))
             proposal = current.execute(
                 "SELECT candidate_digest FROM proposals WHERE id=?", (str(proposal_id),)
             ).fetchone()
@@ -697,7 +707,7 @@ class AgentProposalService:
                 current,
                 proposal_id,
                 run_id,
-                matching[0].evaluation.model_dump(mode="json"),
+                evaluation,
                 candidate_digest=proposal["candidate_digest"],
             )
 
@@ -791,6 +801,12 @@ def execute_agent_job(queue: JobQueue, job: Job, service: AgentProposalService) 
             )
         return queue.get(current.id)
     except VeridirError as exc:
+        import httpx
+
+        if isinstance(exc.__cause__, httpx.TimeoutException):
+            with queue.workspace.store.transaction() as connection:
+                queue.workspace._interrupt_row(connection, current, "AGENT_PROVIDER_INTERRUPTED")
+            return queue.get(current.id)
         code = "AGENT_PROPOSAL_INVALID" if exc.code == "provider_invalid" else exc.code
         return _fail(queue, current, code)
     except Exception:

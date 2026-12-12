@@ -178,6 +178,22 @@ def completed_replay(service: AgentProposalService, preview_id, context_digest: 
     return service.approve(preview_id, context_digest, key=key)
 
 
+def test_provider_timeout_records_uncertain_interruption(tmp_path: Path) -> None:
+    store, ref, settings = workspace(tmp_path)
+    calls: list[int] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        calls.append(1)
+        raise httpx.ReadTimeout("provider did not finish", request=request)
+
+    service = AgentProposalService(store, settings, transport=httpx.MockTransport(handler))
+    preview = service.preview(ref, query=LiteralQuery(text=QUOTE), key="preview-key-000001")
+    job = run_once(service, preview.preview_id, preview.context_digest)
+    assert job.state == "interrupted"
+    assert job.error_code == "AGENT_PROVIDER_INTERRUPTED"
+    assert len(calls) == 1
+
+
 def test_cancelled_agent_job_never_dispatches_saved_provider_body(tmp_path: Path) -> None:
     store, ref, settings = workspace(tmp_path)
     calls: list[int] = []

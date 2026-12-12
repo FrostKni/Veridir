@@ -205,6 +205,28 @@ def test_crash_after_publish_reconciles_exact_job_tuple(
     assert restarted.recover() == []
 
 
+def test_recovery_honors_cancel_requested_before_crash(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    queue, ref = _queue(tmp_path)
+    queued = queue.enqueue_verify(ref, key="0123456789abcdef")
+    def crash_after_write(*args: object, **kwargs: object) -> object:
+        raise _crash_once()
+
+    monkeypatch.setattr(queue.workspace, "commit_job", crash_after_write)
+    claimed = queue.claim_next(now=datetime.now(UTC))
+    with pytest.raises(InjectedProcessDeath):
+        queue.execute(claimed)
+    queue.cancel(queued.id)
+    assert queue.get(queued.id).state == "cancel_requested"
+    recovered = JobQueue(queue.workspace).recover(now=datetime(2027, 1, 1, tzinfo=UTC))
+    assert [job.state for job in recovered] == ["cancelled"]
+    with queue.workspace.store.connect() as connection:
+        assert connection.execute(
+            "SELECT state FROM runs WHERE id=?", (str(queued.resource_id),)
+        ).fetchone()["state"] == "cancelled"
+
+
 def test_crash_after_commit_requires_no_second_artifact(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

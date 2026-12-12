@@ -549,7 +549,8 @@ class JobQueue:
         epoch_ms = int((now or datetime.now(UTC)).timestamp() * 1000)
         with self.workspace.store.connect() as connection:
             rows = connection.execute(
-                "SELECT jobs.* FROM jobs WHERE state IN ('publishing','running') "
+                "SELECT jobs.* FROM jobs "
+                "WHERE state IN ('publishing','running','cancel_requested') "
                 "OR (state='interrupted' AND lease_until IS NOT NULL) "
                 "OR (kind='verify' AND state IN ('complete','degraded') AND EXISTS ("
                 "SELECT 1 FROM proposals WHERE proposals.id=jobs.input_json->>'candidate_id' "
@@ -559,6 +560,19 @@ class JobQueue:
         jobs = [_row_job(row) for row in rows]
         recovered: list[Job] = []
         for job in jobs:
+            if job.cancel_requested:
+                with self.workspace.store.transaction() as connection:
+                    connection.execute(
+                        "UPDATE jobs SET state='cancelled',version=version+1,updated_at=? "
+                        "WHERE id=? AND version=? AND cancel_requested=1",
+                        (_now(), str(job.id), job.version),
+                    )
+                    connection.execute(
+                        "UPDATE runs SET state='cancelled',updated_at=? WHERE id=?",
+                        (_now(), str(job.resource_id)),
+                    )
+                recovered.append(self.get(job.id))
+                continue
             if job.state in {"complete", "degraded"}:
                 from veridir.agent_proposals import AgentProposalService
                 from veridir.settings import Settings

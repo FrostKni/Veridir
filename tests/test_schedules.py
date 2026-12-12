@@ -251,6 +251,38 @@ def test_snapshot_mutation_blocks_scheduled_run(tmp_path: Path) -> None:
     assert next_due.error_code == "INPUT_CHANGED"
 
 
+def test_stale_schedule_does_not_fail_existing_publishing_run(tmp_path: Path) -> None:
+    workspace, ref = _workspace(tmp_path)
+    queue = JobQueue(workspace)
+    created = ScheduleService(workspace).create(
+        ref.snapshot_id, 5, key="schedule-key-0001", now=datetime(2026, 1, 1, tzinfo=UTC)
+    )
+    due = queue.run_scheduler_once(now=datetime(2026, 1, 1, 0, 6, tzinfo=UTC))
+    assert due is not None
+    claimed = queue.claim_next(now=datetime(2026, 1, 1, 0, 6, 1, tzinfo=UTC))
+    with workspace.store.transaction() as connection:
+        connection.execute(
+            "UPDATE jobs SET state='publishing' WHERE id=?", (str(claimed.id),)
+        )
+        connection.execute(
+            "UPDATE runs SET state='publishing' WHERE id=?", (str(claimed.resource_id),)
+        )
+    audit = workspace.root / "snapshots" / str(ref.case_id) / ref.snapshot_id[7:] / "audit.jsonl"
+    audit.write_bytes(b"changed after report publication")
+    with workspace.store.transaction() as connection:
+        connection.execute(
+            "UPDATE schedules SET next_run_at='2026-01-01T00:05:00Z' WHERE id=?",
+            (str(created.id),),
+        )
+    failed = queue.run_scheduler_once(now=datetime(2026, 1, 1, 0, 10, tzinfo=UTC))
+    assert failed is not None and failed.id == due.id
+    with workspace.store.connect() as connection:
+        run = connection.execute(
+            "SELECT state FROM runs WHERE id=?", (str(claimed.resource_id),)
+        ).fetchone()
+    assert run["state"] == "publishing"
+
+
 def test_schedule_bearer_api_requires_key_and_replays(tmp_path: Path) -> None:
     from fastapi import FastAPI
     from fastapi.testclient import TestClient
