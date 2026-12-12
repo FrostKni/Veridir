@@ -83,9 +83,14 @@ environment its project-path `--locked` option accepts only `pylock.toml` or
 `pylock.*.toml`, not this repository's `uv.lock`. The attempted
 `uv run --no-sync pip-audit --strict --locked --progress-spinner off --desc off .`
 failed with `ERROR:pip_audit._cli:no lockfiles found in .`. For the same
-`uv.lock` without exporting it, `uv export --locked --format pylock.toml` may
-be supplied to an appropriate supported scanner. Do not claim direct uv-lock
-support.
+`uv.lock`, `uv export --locked --format pylock.toml` can generate a supported
+native-lock input. Point the tool at the directory containing the generated
+`pylock.toml` after using `--no-emit-project` or separately excluding the local
+project with a reviewable explicit mechanism. A directory containing local
+editable `veridir` without a supplied version fails strict collection with
+`veridir: no version specified`. Reserve a dedicated directory per audit scope.
+One observed use is documented in
+[distribution-check-results.md](distribution-check-results.md).
 
 Preserve the exact export/audit forms so coverage is reviewable. One
 explicitly attempted, supported requirements form is:
