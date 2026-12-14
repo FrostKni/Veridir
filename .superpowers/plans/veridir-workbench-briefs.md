@@ -8,7 +8,7 @@
 
 **Tech Stack:** Python `>=3.12,<3.15`; existing `uv`, Hatchling, Pydantic, HTTPX, Click, pytest, mypy and Ruff; add FastAPI `[standard]`, Jinja2, python-multipart, Argon2-cffi, Playwright dev tooling, pip-audit dev tooling; vendored HTMX `2.0.11`; stdlib `sqlite3`; no Node runtime/build required.
 
-**Spec:** `/home/d3mon/Pictures/veridir/docs/research/product-architecture.md`; companion evidence `/home/d3mon/Pictures/veridir/docs/research/dfir-platforms.md` and `/home/d3mon/Pictures/veridir/docs/research/ai-automation-safety.md`.
+**Spec:** `docs/research/product-architecture.md`; companion evidence `docs/research/dfir-platforms.md` and `docs/research/ai-automation-safety.md`.
 
 ## Context
 
@@ -94,7 +94,7 @@ Each checkbox means failing focused test first, smallest implementation satisfyi
 
 - [ ] Add `SubmittedReport` and split `build_verification_report` from `verify_case` without changing any payload, writer protections, provider behavior or flags. Test explicit identical manual invocation returns byte-equivalent report (excluding only `generated_at`) and original CLI still exits `1` for tiny fixture. Add `build_workspace_report` (defined in adapter contract) without itself writing; return canonical `data` and existing `0/1` status. Require callers to close every `CaseBundle` as before.
 - [ ] Existing report/error tests stay unchanged except for testing the new container. Locate changed callers using LSP `references`, not broad replacements. Application adapter must not accept an output path from API clients.
-- [ ] Verify: `cd /home/d3mon/Pictures/veridir && uv run pytest tests/test_report.py tests/test_empty_input.py tests/test_provider.py -q`; expect all selected tests pass and existing CLI verdict/exit assertions hold.
+- [ ] Verify: `cd /path/to/project-root && uv run pytest tests/test_report.py tests/test_empty_input.py tests/test_provider.py -q`; expect all selected tests pass and existing CLI verdict/exit assertions hold.
 
 ## Task 2 Implement secure local snapshot registration and replay
 
@@ -216,7 +216,7 @@ The browser/API never accepts or returns a provider API key. Serve provider feat
 
 - [ ] Update package packaging for templates/static/vendor assets (Hatch include/artifacts config required only after inspecting build), CLI commands `serve`, `register`, `run`, `benchmark`, `agent-preview`, and user-local README examples with bootstrap token handling and explicit degraded meanings. Browser must not need source terminal afterward.
 - [ ] Check any Python module `strict` mypy compiler scope includes new src and test helper policies. UI route behaviors and API typed responses covered by Browser + HTTP integration. Keep all first research claims as non-goals for live execution; no simulation → production executor transition.
-- [ ] Run tests from `/home/d3mon/Pictures/veridir`: `uv sync --group dev`, `uv run pytest -q`, `uv run ruff check .`, `uv run mypy src`, `uv run pip-audit --locked` (use actual installed pip-audit CLI help if flag differs; fallback `uv run pip-audit` in the locked environment and report boundary), `uv build`. Do not treat lint alone as verification.
+- [ ] Run tests from `<project-root>`: `uv sync --group dev`, `uv run pytest -q`, `uv run ruff check .`, `uv run mypy src`, `uv run pip-audit --locked` (use actual installed pip-audit CLI help if flag differs; fallback `uv run pip-audit` in the locked environment and report boundary), `uv build`. Do not treat lint alone as verification.
 - [ ] End-to-end HTTP scenario: start new app fixture, register tiny-case source, change original after import, verify copied snapshot still matches expected degraded report; reopen server, get report, append review, compare repeat run, preview provider context with mocked local endpoint, generate one structured proposal, and schedule one interval. Verify second repeated retry/scheduler cycle has one new report for that exact intent, no external endpoint beyond configured loopback provider, and all original registered file bytes unchanged. Run clean-service end-to-end at local filesystem control root.
 - [ ] Final `uv run pytest tests/browser -q` after Playwright setup must demonstrate login/register/evidence/review/compare/proposal/scheduling at 390×844 and 1440×900, keyboard-only plus axe checks, no console errors or outbound calls except loopback. Inspect screenshots and accessibility tree, preserve annotated artifacts into a temporary or ignored review path. Perform fresh security/API and UI reviews and resolve critical/important findings with a failing proof before completion.
 
@@ -230,7 +230,7 @@ The browser/API never accepts or returns a provider API key. Serve provider feat
 
 ## Verification
 
-Commands execute in `/home/d3mon/Pictures/veridir`. Every task's focused test starts red with the missing behavior then goes green after implementation. The project baseline existing tests pass before implementation; unexpected pre-existing failures stay distinct. Full post-change commands:
+Commands execute in `<project-root>`. Every task's focused test starts red with the missing behavior then goes green after implementation. The project baseline existing tests pass before implementation; unexpected pre-existing failures stay distinct. Full post-change commands:
 
 ```bash
 uv sync --group dev

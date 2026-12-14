@@ -23,7 +23,7 @@ Mulder citations are query metadata, not proof of semantic correctness. Stored t
 
 ### Fixed design decisions
 
-- Project directory: `/home/d3mon/Pictures/veridir` (create on execution; stop if it already exists and contains files).
+- Project directory: `<project-root>` (create on execution; stop if it already exists and contains files).
 - Python `>=3.12,<3.15`; `uv` environment manager; `hatchling` build backend.
 - Runtime dependencies: `pydantic>=2.12,<3`, `httpx>=0.27,<1`, `click>=8.3,<9`. Use Pydantic for schemas instead of a separate `jsonschema` dependency. Use stdlib `sqlite3`; no Mulder runtime dependency and no OpenAI SDK.
 - Development group: `pytest`, `pytest-cov`, `mypy`, `ruff`, `pre-commit`.
@@ -413,7 +413,7 @@ Test that destructive actions are always blocked and no network or process actio
 
 ### End-to-end proof
 
-From `/home/d3mon/Pictures/veridir`, after all slices:
+From `<project-root>`, after all slices:
 
 ```bash
 uv sync --group dev
