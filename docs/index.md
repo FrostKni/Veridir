@@ -33,23 +33,8 @@ agent. See [../README.md](../README.md) for a quick overview and
 
 ## Research (working notes)
 
-The following are working research notes preserved for context. They are not
-promises of behavior and they are not shipped in the wheel or sdist. Treat
-as analyst background.
-
-- [research/ai-automation-safety.md](research/ai-automation-safety.md) —
-  first-party AI-risk, application-security and forensic-handling guidance
-  mapped to VERIDIR's evidence-gated boundary (research date 2026-12-11).
-- [research/dfir-platforms.md](research/dfir-platforms.md) — capability and
-  license comparison across Velociraptor, GRR, TheHive/Cortex, OpenCTI,
-  Wazuh, Mulder, n8n and OpenRelik; informs future integration decisions
-  (research date 2026-12-11).
-- [research/product-architecture.md](research/product-architecture.md) —
-  working-note: long-range product-direction sketch kept on disk for future
-  reference. Not user-facing, not a commitment, and not published in the
-  distribution gate while `distribution-checklist.md` flags
-  `docs/research/` as unapproved for source-document folding. Excluded from
-  the docs hub above; retained here only as a linkable pointer.
+Research working notes (not in repo): ai-automation-safety, dfir-platforms,
+product-architecture.
 
 ## How to read this set
 
