@@ -2,6 +2,34 @@
 
 **Verified Evidence Reasoning for Incident Response** verifies claims against saved Mulder evidence slices and audit metadata, offline by default. It does not modify case databases or audit logs.
 
+## High-level flow (as of 746a8cb)
+
+```mermaid
+flowchart LR
+    mulder[(Mulder DB + audit)]
+    claims[(Claims JSON)]
+    verify[VERIDIR verify / CaseReader]
+    report[veridir.report/1 JSON]
+    reviews[Append-only reviews]
+    mulder -->|read-only| verify
+    claims -->|typed strict input| verify
+    verify -->|canonical bytes| report
+    report --> reviews
+```
+
+Plain text alternative: a Mulder database, its audit JSONL and a typed claims
+file feed the `verify` command (or `CaseReader` in the workbench). VERIDIR
+reads inputs read-only and emits a canonical `veridir.report/1` JSON document
+whose evaluations can later carry append-only operator review rows.
+
+## Documentation hub
+
+Full documentation index: [docs/index.md](docs/index.md). Detailed
+installation instructions: [docs/installation.md](docs/installation.md).
+Architecture deep-dive: [docs/architecture.md](docs/architecture.md).
+
+## Install
+
 Install with `uv sync --group dev`, then run `uv run veridir --help`.
 
 VERIDIR is not autonomous DFIR. Its reports do not establish legal admissibility, calibrated trust, independent corroboration, whole-case accuracy, or historical real-world absence.

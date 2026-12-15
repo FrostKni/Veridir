@@ -24,6 +24,29 @@ Models may propose investigation candidates. Only deterministic verification may
 
 The application runs as one local, authenticated loopback service for a single operator. Volatile acquisition and Mulder case creation occur before VERIDIR registration. Analysts then register immutable snapshot copies in the workbench, inspect evidence, request verification runs, compare them, test independently authored fixtures, and optionally disclose bounded proposal context for external model generation.
 
+### Analyst journey (as of 746a8cb)
+
+```mermaid
+flowchart LR
+    acquire[Acquire volatile evidence<br/>outside VERIDIR]
+    register[Register snapshot<br/>Workspace.register_case]
+    verify[Request verification run]
+    review[Append review rows<br/>against evaluations]
+    compare[Compare two runs<br/>of the same case]
+
+    acquire --> register
+    register --> verify
+    verify --> review
+    verify --> compare
+```
+
+Plain text alternative: first acquisition happens outside VERIDIR (Mulder).
+The operator registers an immutable snapshot copy, asks for a verification
+run against that snapshot, reads the typed evaluation with exact citations,
+appends operator review annotations, and may compare any two runs of the
+same case. Reviews and comparisons never mutate the captured evidence or
+the archived report bytes.
+
 Inputs include synthetic fixtures at `tests/fixtures/tiny-case` and operator-provided real or de-identified Mulder artifacts. Existing evidence remains untrusted, and source text displays as escaped text. No execution adapter is provided.
 
 ## Capabilities and Constraints

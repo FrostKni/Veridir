@@ -60,6 +60,12 @@ components:
 **Creative North Star: "The complete evidence docket."**
 Every typed verdict points to an exact stored quote, source identity and audit context. Unknown, unavailable, degraded and model-inferred facts remain visibly different in text, not only color.
 
+For runtime architecture (process, data ownership, job state machine and
+request flow with Mermaid diagrams), see
+[docs/architecture.md](docs/architecture.md). For installation, see
+[docs/installation.md](docs/installation.md). This document owns visual
+language only; it does not re-describe system components.
+
 **Key Characteristics:**
 - Three content-oriented columns: navigation, findings/evaluations, evidence/context.
 - Thin separators, consistent compact spacing and direct technical headings.

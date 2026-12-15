@@ -7,8 +7,9 @@ verifies claims against already-created Mulder artifacts. It neither collects a
 case nor turns stored evidence into autonomous incident response.
 
 Start with [PRODUCT.md](../PRODUCT.md) for purpose and [DESIGN.md](../DESIGN.md)
-for the evidence-docket UI. For operational constraints, see
-[operations.md](operations.md); for threat analysis,
+for the evidence-docket UI. Install per [installation.md](installation.md)
+and navigate every document from [index.md](index.md). For operational
+constraints, see [operations.md](operations.md); for threat analysis,
 [security-review.md](security-review.md).
 
 ## 1. System boundary and flow
@@ -36,6 +37,147 @@ selected literal windows -> exact persisted disclosure -> explicit approval
   -> bounded OpenAI-compatible request -> strict proposals -> operator decision
   -> deterministic candidate verification; never a tool/shell executor
 ```
+
+### 1.1 System context (as of 746a8cb)
+
+```mermaid
+flowchart LR
+    operator([Operator])
+    mulder[(Mulder DB + audit + claims + manifest)]
+    subgraph veridir[VERIDIR process]
+        cli[CLI verify / benchmark / serve]
+        api[FastAPI app + worker]
+        vault[(Control root: metadata.sqlite3 + snapshots + runs)]
+    end
+    provider[/Optional OpenAI-compatible provider\]
+    operator -->|Acquires and quiesces evidence first| mulder
+    operator -->|Registers snapshot| cli
+    operator -->|Loopback HTTP / browser session or bearer| api
+    cli -->|Reads read-only| mulder
+    api -->|Workspace.register_case| mulder
+    cli --> vault
+    api --> vault
+    api -.->|Opt-in bounded proposals only| provider
+```
+
+**Plain text alternative.** The operator acquires a Mulder case (DB, audit,
+claims, manifest) outside VERIDIR and quiesces writes. The operator drives
+VERIDIR either through the CLI (`verify`, `benchmark`, `serve`) or through a
+single FastAPI process on a numeric loopback address. Both read the Mulder
+input read-only and write into one private control root (metadata SQLite,
+private snapshots, run reports). An optional OpenAI-compatible provider is
+contacted only when the operator opts in by supplying origin, model and API
+key at process start, and only for bounded proposal requests. The provider
+never inherits evidence paths or exec authority.
+
+### 1.2 Snapshot lifecycle (as of 746a8cb)
+
+```mermaid
+stateDiagram-v2
+    [*] --> Register : Workspace.register_case
+    Register --> Copy : validate paths
+    Copy --> Verify : SQLite backup + hash capture
+    Verify --> Read : SnapshotRef issued
+    Read --> Review : operator appends review rows
+    Read --> Compare : two runs same case
+    Review --> [*]
+    Compare --> [*]
+```
+
+**Plain text alternative.** `Workspace.register_case`
+(src/veridir/workspace.py:665) validates operator-supplied paths, copies Mulder
+artifacts into a private per-snapshot directory using the SQLite online
+backup, hashes the captured bytes, and returns a `SnapshotRef`. Read routes
+resolve that ref via `CaseReader` (src/veridir/case_access.py:136). Operators
+append review rows against evaluations and create comparisons between two
+runs of the same case; neither mutates the captured snapshot.
+
+### 1.3 Request flow through FastAPI (as of 746a8cb)
+
+```mermaid
+sequenceDiagram
+    participant op as Operator
+    participant route as FastAPI route
+    participant auth as api_principal dependency
+    participant ref as SnapshotRef
+    participant reader as CaseReader
+    participant view as JSON / Jinja view
+
+    op->>route: GET /v1/cases/{c}/snapshots/{s}/findings
+    route->>auth: Bearer principal
+    auth-->>route: "local"
+    route->>ref: parse UUID + snapshot_id
+    ref-->>route: validated SnapshotRef
+    route->>reader: CaseReader(workspace, ref)
+    reader-->>route: FindingPage
+    route->>view: response model serialization
+    view-->>op: 200 JSON (UI: rendered Jinja with escaped text)
+```
+
+**Plain text alternative.** A request arrives at a route in
+src/veridir/web/read_routes.py (e.g. `get_findings` at line 303). The
+`Principal = Annotated[Literal["local"], Depends(api_principal)]` annotation
+forces bearer authentication. The route parses `{case_id, snapshot_id}` into
+a `SnapshotRef` (line 257), constructs a `CaseReader` bound to the workspace
+(line 265), and returns the typed response (UI paths render Jinja; `/v1`
+returns JSON). Both paths go through the same reader and same snapshot
+identity checks.
+
+### 1.4 Job worker states (as of 746a8cb)
+
+```mermaid
+stateDiagram-v2
+    [*] --> queued : enqueue_job
+    queued --> running : worker CAS claim
+    running --> publishing : report built + hashes bound
+    publishing --> complete : commit_job success
+    publishing --> degraded : commit_job with warnings
+    running --> failed : build_claim_evaluation error
+    publishing --> failed : report mismatch
+    running --> cancel_requested : operator cancel
+    publishing --> cancel_requested : operator cancel
+    cancel_requested --> cancelled : worker honors
+    running --> interrupted : crash / lease expiry
+    publishing --> interrupted : crash during publish
+    interrupted --> queued : owner reconciliation re-queues
+```
+
+**Plain text alternative.** `JobQueue` in src/veridir/jobs.py persists
+`state` on the `jobs` row. The single worker claims `queued` rows with a
+compare-and-swap (line 469), transitions through `running` → `publishing` →
+terminal `complete` / `degraded` / `failed`. Crashes leave `running` or
+`publishing` rows; on restart the reconciliation pass (lines 541+) marks them
+`interrupted` and may re-queue eligible manual `verify` work. Schedules can
+request `cancel_requested`, which the worker converts to `cancelled`.
+
+### 1.5 Data ownership (as of 746a8cb)
+
+```mermaid
+flowchart TB
+    subgraph operatorOwned[Operator-owned]
+        srcDB[(Original Mulder DB + audit)]
+    end
+    subgraph veridirOwned[VERIDIR-owned, one root]
+        ref[SnapshotRef paths: snapshots/&lt;case_id&gt;/&lt;snapshot_id without sha256:&gt;/]
+        meta[(metadata.sqlite3: cases, snapshots, runs, jobs, reviews)]
+        report[report.json: runs/&lt;run_id&gt;/report.json]
+        log[Append-only reviews table]
+    end
+    srcDB -->|read-only capture| ref
+    ref -->|indexed by| meta
+    meta -->|has run row pointing to| report
+    meta -->|reviews keyed by evaluation digest| log
+```
+
+**Plain text alternative.** The original Mulder artifacts remain
+operator-owned and are never mutated. VERIDIR owns the configured control
+root: per-snapshot directories under `snapshots/<case_id>/<snapshot_id-without-sha256-prefix>/`
+(`workspace.py:396`, `:885`), the
+`metadata.sqlite3` index of cases/snapshots/runs/jobs/reviews, the immutable
+`runs/<run_id>/report.json` files (`workspace.py:1008`), and the append-only
+`reviews` table keyed by evaluation digest. Workspace writes use owner-only perms; review history,
+schedules and idempotency rows all live in the same SQLite store
+(src/veridir/store.py).
 
 - The **input boundary** is local, owner-readable evidence that is untrusted as
   content but trusted as an operator-selected source file. `Workspace._source`

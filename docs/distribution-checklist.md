@@ -1,5 +1,9 @@
 # Distribution and verification checklist
 
+For installation and first-run commands, see
+[installation.md](installation.md). The hub linking all documents under
+`docs/` is [index.md](index.md).
+
 This checklist records evidence for one exact local revision. It does not
 approve production use, public hosting, security compliance, licensing of other
 people's inputs, or any specific remote repository. Local readiness and

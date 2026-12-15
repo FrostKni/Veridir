@@ -1,5 +1,8 @@
 # Distribution verification record: 2026-12-12
 
+Cross-references: the documentation hub is [index.md](index.md); installation
+instructions live in [installation.md](installation.md).
+
 ## Status and revision
 
 Implementation-side checks for the follow-up to
